@@ -60,7 +60,9 @@ def balance_urls(series: pd.Series, tlds: set, threshold: int, random_state):
             return group.sample(n=threshold, random_state=random_state)
         return group
 
-    private_parts = series.apply(_get_private_part, tlds=tlds)
+    #private_parts = series.apply(_get_private_part, tlds=tlds)
+    #private_parts = series.apply(lambda url: _get_private_part(url, tlds))
+    private_parts = series.astype(str).apply(lambda url: _get_private_part(url, tlds))
     return (pd.DataFrame({'url': series, 'group': private_parts})
             .groupby('group')
             .apply(_sample_above_threshold)
@@ -75,10 +77,12 @@ def main(url_list, tld_list, outfile, threshold: int, shuffle: bool, seed):
         level=logging.INFO)
 
     rand = np.random.RandomState(seed)
-    tlds = set(pd.read_csv(tld_list, squeeze=True, comment='#', header=None)
+    #tlds = set(pd.read_csv(tld_list, squeeze=True, comment='#', header=None)
+    tlds = set(pd.read_csv(tld_list, comment='#', header=None)[0]
                .str.lower()
                .values)
-    urls = pd.read_csv(url_list, header=None, squeeze=True)
+    #urls = pd.read_csv(url_list, header=None, squeeze=True)
+    urls = pd.read_csv(url_list, header=None)[0].astype(str)
     urls = balance_urls(urls, tlds, threshold, rand)
 
     if shuffle:

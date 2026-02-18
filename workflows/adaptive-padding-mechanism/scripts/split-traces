@@ -1,0 +1,107 @@
+#!/usr/bin/env python3
+"""Split traces into train/validation/test sets.
+
+Usage: split-traces INPUT_HDF OUTPUT_JSON [--n-splits N] [--test-ratio R] [--val-ratio R]
+"""
+
+import sys
+import json
+import logging
+import argparse
+import h5py
+import numpy as np
+from pathlib import Path
+
+logging.basicConfig(level=logging.INFO)
+logger = logging.getLogger("split-traces")
+
+
+def create_splits(input_file: str, output_file: str, n_splits: int = 10,
+                 test_ratio: float = 0.3, val_ratio: float = 0.2):
+    """Create stratified train/val/test splits.
+    
+    Args:
+        input_file: HDF5 file with features
+        output_file: JSON file with split indices
+        n_splits: Number of random splits to generate
+        test_ratio: Fraction of data for testing
+        val_ratio: Fraction of remaining data for validation
+    """
+    logger.info(f"Creating {n_splits} splits from {input_file}")
+    
+    with h5py.File(input_file, 'r') as f:
+        if 'labels' in f:
+            labels_node = f['labels']
+
+            # Case 1: labels is a group with 'class'
+            if isinstance(labels_node, h5py.Group) and 'class' in labels_node:
+                labels = np.asarray(labels_node['class'])
+
+            # Case 2: labels is a dataset (DFNet-style)
+            elif isinstance(labels_node, h5py.Dataset):
+                labels = np.asarray(labels_node)
+
+            else:
+                raise KeyError("Unsupported /labels format in HDF5 file")
+
+        elif 'y' in f:
+            labels = np.asarray(f['y'])
+
+        else:
+            raise KeyError("No labels found in HDF5 file")
+
+        n_samples = len(labels)
+
+    
+    logger.info(f"Total samples: {n_samples}")
+    
+    splits = []
+    np.random.seed(79)  # Use same seed as classifiers
+    
+    for split_id in range(n_splits):
+        logger.info(f"Generating split {split_id + 1}/{n_splits}")
+        
+        # Stratified split by class
+        indices = np.arange(n_samples)
+        np.random.shuffle(indices)
+        
+        # Split by ratio
+        test_size = int(n_samples * test_ratio)
+        remaining_size = n_samples - test_size
+        val_size = int(remaining_size * val_ratio)
+        
+        test_idx = indices[:test_size].tolist()
+        val_idx = indices[test_size:test_size + val_size].tolist()
+        train_idx = indices[test_size + val_size:].tolist()
+        train_val_idx = indices[test_size:].tolist()
+        
+        split = {
+            "test": test_idx,
+            "val": val_idx,
+            "train": train_idx,
+            "train-val": train_val_idx
+        }
+        
+        splits.append(split)
+        logger.info(f"  train: {len(train_idx)}, val: {len(val_idx)}, test: {len(test_idx)}")
+    
+    # Write splits to JSON
+    with open(output_file, 'w') as f:
+        for split in splits:
+            json.dump(split, f)
+            f.write('\n')
+    
+    logger.info(f"Splits written to {output_file}")
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("input", help="Input HDF5 file")
+    parser.add_argument("output", help="Output JSON file")
+    parser.add_argument("--n-splits", type=int, default=10, help="Number of splits")
+    parser.add_argument("--test-ratio", type=float, default=0.3, help="Test ratio")
+    parser.add_argument("--val-ratio", type=float, default=0.2, help="Validation ratio")
+    
+    args = parser.parse_args()
+    
+    create_splits(args.input, args.output, args.n_splits, args.test_ratio, args.val_ratio)

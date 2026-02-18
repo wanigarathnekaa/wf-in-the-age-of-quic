@@ -55,13 +55,13 @@ rule sample_urls:
         """
 
 
-rule configure_fetch_host:
-    """We perform any transient configuration here that should be run
-    before collection for the clients.  This configuration is assumed
-    to be reset on reboot.
-    """
-    output: touch("/tmp/configure_fetch_host.done")
-    shell: "sudo ethtool -K docker0 tx off sg off tso off gro off gso off ufo off lro off rx off"
+#rule configure_fetch_host:
+#    """We perform any transient configuration here that should be run
+#    before collection for the clients.  This configuration is assumed
+#    to be reset on reboot.
+#    """
+#    output: touch("/tmp/configure_fetch_host.done")
+#    shell: "sudo ethtool -K docker0 tx off sg off tso off gro off gso off ufo off lro off rx off"
 
 
 def monitored_versions_string():
@@ -78,7 +78,7 @@ rule fetch_with_vpn__monitored:
     """
     input:
         urls=rules.sample_urls.output["monitored"],
-        _=ancient(rules.configure_fetch_host.output)
+    #    _=ancient(rules.configure_fetch_host.output)
     output:
         "results/fetch/monitored-{region}-{batch_id}.json.gz"
     log:
@@ -121,7 +121,7 @@ rule fetch_with_vpn__unmonitored:
     """
     input:
         urls=rules.fetch_with_vpn__unmonitored__batch_input.output,
-        _=ancient(rules.configure_fetch_host.output)
+    #    _=ancient(rules.configure_fetch_host.output)
     output:
         "results/fetch/unmonitored-{region}-{batch_id}.json.gz"
     log:

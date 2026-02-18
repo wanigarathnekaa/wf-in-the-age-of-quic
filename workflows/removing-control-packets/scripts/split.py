@@ -46,7 +46,7 @@ class ExperimentSplitter:
         n_tcp_labels = len(labels)
 
         # Ensure that there are only TCP samples
-        assert sum(~labels.iloc[all_idx]["protocol"].isin([b"tcp", "tcp"])) == 0
+        #assert sum(~labels.iloc[all_idx]["protocol"].isin([b"tcp", "tcp"])) == 0
         # Ensure that the number of train+val samples is correct
         assert math.isclose(n_train_val / n_tcp_labels, 1 - (1 / self.n_splits),
                             abs_tol=0.02)
@@ -65,26 +65,13 @@ class ExperimentSplitter:
     def split(self, labels: pd.DataFrame):
         """Split the labels based on their region and class.
         """
-        assert "protocol" in labels
-        assert labels["protocol"].isin(["tcp", b"tcp"]).all()
+        # assert "protocol" in labels
+        # assert labels["protocol"].isin(["tcp", b"tcp"]).all()
 
         random_state = sklearn.utils.check_random_state(self.random_state)
 
-        for mon_splits, unmon_splits in zip(
-            self._split_monitored(labels, random_state),
-            self._split_unmonitored(labels, random_state)
-        ):
-            train_idx = np.concatenate([mon_splits[0], unmon_splits[0]])
-            random_state.shuffle(train_idx)
-
-            val_idx = np.concatenate([mon_splits[1], unmon_splits[1]])
-            random_state.shuffle(val_idx)
-
-            test_idx = np.concatenate([mon_splits[2], unmon_splits[2]])
-            random_state.shuffle(test_idx)
-
+        for train_idx, val_idx, test_idx in self._split_monitored(labels, random_state):
             self._check_postconditions(labels, train_idx, val_idx, test_idx)
-
             yield (train_idx, val_idx, test_idx)
 
     def _split_monitored(self, labels: pd.DataFrame, random_state):

@@ -1,0 +1,14 @@
+Actual changes:
+tx-checksumming: off
+	tx-checksum-ip-generic: off
+	tx-checksum-sctp: off
+scatter-gather: off
+	tx-scatter-gather: off
+	tx-scatter-gather-fraglist: off
+tcp-segmentation-offload: off
+	tx-tcp-segmentation: off
+	tx-tcp-ecn-segmentation: off
+	tx-tcp-mangleid-segmentation: off
+	tx-tcp6-segmentation: off
+generic-segmentation-offload: off
+tx-udp-segmentation: off [requested on]

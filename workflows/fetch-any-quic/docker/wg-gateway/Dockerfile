@@ -14,12 +14,15 @@ FROM python:3.7-slim-buster
 #
 # Install Wireguard (from backports) and any necessary dependencies
 #
-RUN echo "deb http://deb.debian.org/debian buster-backports main" \
+RUN sed -i 's/deb.debian.org/archive.debian.org/g' /etc/apt/sources.list \
+    && sed -i 's|security.debian.org/debian-security|archive.debian.org/debian-security|g' /etc/apt/sources.list \
+    && sed -i '/buster-updates/d' /etc/apt/sources.list \
+    && echo "deb http://archive.debian.org/debian buster-backports main" \
         > /etc/apt/sources.list.d/backports.list \
     && apt-get -qq update \
+    && apt-mark hold nftables \
     && apt-get -qq install -y iptables iproute2 wireguard procps \
     && rm -rf /var/lib/apt/lists/*
-
 
 COPY run-vpn-server /usr/local/sbin/run-vpn-server
 

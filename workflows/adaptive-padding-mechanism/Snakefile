@@ -1,0 +1,185 @@
+"""Experiment to evaluate website fingerprinting attacks against adaptive padding
+defense mechanisms in QUIC.
+
+Strategies tested:
+    constant  – uniform size padding only (naive baseline)
+    adaptive  – size quantization + dummy injection (main contribution)
+    burst     – burst-aware padding + targeted dummy injection
+
+Each strategy is evaluated at multiple overhead levels (5 – 100 %) with 10
+independent train/test splits against the DeepFingerprinting (DFNet) classifier.
+"""
+
+configfile: "config/config.yaml"
+
+# ----------------------
+# Settings and functions
+# ----------------------
+
+wildcard_constraints:
+    strategy="\w+",
+    overhead="\d+",
+    classifier="dfnet",
+    rep="\d{2}"
+
+# Limit to one GPU at a time (TensorFlow grabs all available GPUs by default)
+workflow.global_resources.setdefault("gpus", 1)
+
+# ------------------
+# Rules
+# ------------------
+
+localrules: select_traces, apply_padding, extract_padded_features, split_traces
+
+rule default:
+    """Create all targets necessary for the analysis."""
+    input:
+        # All per-split classifier predictions
+        expand("results/{strategy}/predictions-{overhead}-{rep}.csv",
+               strategy=config["padding_strategies"],
+               overhead=config["padding_overheads"],
+               rep=[f"{i:02d}" for i in range(config["n_repetitions"])]),
+        # Aggregated results
+        expand("results/{strategy}/aggregated-{overhead}.json",
+               strategy=config["padding_strategies"],
+               overhead=config["padding_overheads"]),
+        # Visualisations
+        "results/plots/padding-vs-accuracy-pr.pgf",
+        "results/plots/padding-overhead-analysis.pgf",
+        # Summary report
+        "results/reports/defense-effectiveness-summary.md"
+
+
+rule select_traces:
+    """Copy the source monitored traces into the results directory."""
+    input:
+        config["mon_traces"]
+    output:
+        "results/selected-traces.hdf"
+    shell:
+        "cp {input} {output}"
+
+
+rule apply_padding:
+    """Apply a padding strategy at a given overhead level."""
+    input:
+        traces="results/selected-traces.hdf"
+    output:
+        padded="results/padded-traces-{strategy}-{overhead}.hdf"
+    params:
+        strategy="{strategy}",
+        overhead="{overhead}"
+    log:
+        "results/logs/padding-{strategy}-{overhead}.log"
+    shell:
+        "scripts/apply-adaptive-padding {params.strategy} {params.overhead} "
+        "{input.traces} {output.padded} 2> {log}"
+
+
+rule extract_padded_features:
+    """Extract DFNet features (5 000-dim size vectors) from padded traces."""
+    input:
+        padded="results/padded-traces-{strategy}-{overhead}.hdf"
+    output:
+        features="results/features-{strategy}-{overhead}.hdf"
+    log:
+        "results/logs/extract-features-{strategy}-{overhead}.log"
+    shell:
+        "scripts/extract-features {input.padded} {output.features} 2> {log}"
+
+
+rule split_traces:
+    """Generate stratified train / validation / test split indices."""
+    input:
+        "results/features-{strategy}-{overhead}.hdf"
+    output:
+        splits="results/split-indices-{strategy}-{overhead}.json"
+    params:
+        n_splits=config["n_repetitions"],
+        test_ratio=0.3,
+        val_ratio=0.2
+    log:
+        "results/logs/split-{strategy}-{overhead}.log"
+    shell:
+        "scripts/split-traces {input} {output} "
+        "--n-splits {params.n_splits} --test-ratio {params.test_ratio} "
+        "--val-ratio {params.val_ratio} 2> {log}"
+
+
+rule single_classifier_result:
+    """Train and evaluate DFNet on one train/test split."""
+    input:
+        features="results/features-{strategy}-{overhead}.hdf",
+        splits="results/split-indices-{strategy}-{overhead}.json"
+    output:
+        predictions="results/{strategy}/predictions-{overhead}-{rep}.csv"
+    params:
+        lineno=lambda w: int(w["rep"]) + 1
+    log:
+        "results/{strategy}/predictions-{overhead}-{rep}.log"
+    threads: config["n_threads"]["dfnet"]
+    resources:
+        gpus=config["n_gpus"]["dfnet"]
+    shell:
+        """
+        split_file=$(mktemp)
+        sed -n '{params.lineno}p' {input.splits} > $split_file
+        ../common/scripts/evaluate-classifier --classifier-args n_jobs={threads} \
+            dfnet {input.features} $split_file {output.predictions} \
+            2> {log}
+        rm $split_file
+        """
+
+
+rule classifier_results:
+    """Aggregate results from all 10 repetitions for one (strategy, overhead)."""
+    input:
+        expand("results/{{strategy}}/predictions-{{overhead}}-{rep}.csv",
+               rep=[f"{i:02d}" for i in range(config["n_repetitions"])])
+    output:
+        aggregate="results/{strategy}/aggregated-{overhead}.json"
+    log:
+        "results/logs/aggregate-{strategy}-{overhead}.log"
+    shell:
+        "scripts/aggregate-results {input} {output.aggregate} 2> {log}"
+
+
+rule padding_pr_curve:
+    """Generate precision-recall scatter plots comparing strategies."""
+    input:
+        expand("results/{strategy}/aggregated-{overhead}.json",
+               strategy=config["padding_strategies"],
+               overhead=config["padding_overheads"])
+    output:
+        prcurve="results/plots/padding-vs-accuracy-pr.pgf"
+    log:
+        "results/logs/prcurve.log"
+    notebook:
+        "notebooks/padding-comparison-prcurve.ipynb"
+
+
+rule overhead_analysis:
+    """Analyse and visualise padding overhead vs attack accuracy trade-off."""
+    input:
+        expand("results/{strategy}/aggregated-{overhead}.json",
+               strategy=config["padding_strategies"],
+               overhead=config["padding_overheads"])
+    output:
+        overhead_plot="results/plots/padding-overhead-analysis.pgf"
+    log:
+        "results/logs/overhead-analysis.log"
+    notebook:
+        "notebooks/padding-overhead-analysis.ipynb"
+
+
+rule defense_effectiveness_report:
+    """Generate a comprehensive markdown report on defense effectiveness."""
+    input:
+        "results/plots/padding-vs-accuracy-pr.pgf",
+        "results/plots/padding-overhead-analysis.pgf"
+    output:
+        report="results/reports/defense-effectiveness-summary.md"
+    log:
+        "results/logs/report.log"
+    shell:
+        "scripts/generate-defense-report {input} {output.report} 2> {log}"

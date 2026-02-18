@@ -1,0 +1,361 @@
+#!/usr/bin/env python3
+"""Apply adaptive padding defense to network traces.
+
+Usage: apply-adaptive-padding STRATEGY OVERHEAD INPUT OUTPUT
+
+Strategies:
+    constant:  Uniform size padding only (naive baseline defense).
+               Shows that modifying sizes alone is insufficient against DF.
+    adaptive:  Size quantization + dummy packet injection (main contribution).
+               Disrupts size granularity, packet count, and directional patterns.
+    burst:     Burst-aware padding with targeted dummy injection.
+               Focuses defense budget on the most fingerprint-able regions.
+"""
+
+import sys
+import logging
+import argparse
+import h5py
+import numpy as np
+from pathlib import Path
+from typing import Tuple, List
+
+logging.basicConfig(
+    format='[%(asctime)s] [%(levelname)s] %(name)s - %(message)s',
+    level=logging.INFO)
+logger = logging.getLogger("apply-adaptive-padding")
+
+
+# ---------------------------------------------------------------------------
+# Padding Strategies
+# ---------------------------------------------------------------------------
+
+class PaddingStrategy:
+    """Base class for all padding strategies."""
+
+    def __init__(self, overhead_percent: float, max_packet_size: int = 1500):
+        self.overhead_percent = overhead_percent
+        self.max_packet_size = max_packet_size
+
+    def apply(self, sizes: np.ndarray, timestamps: np.ndarray,
+              rng: np.random.RandomState) -> Tuple[np.ndarray, np.ndarray]:
+        """Apply padding to a single trace.
+
+        Returns
+        -------
+        padded_sizes : np.ndarray[int32]
+            Padded (and possibly extended) packet sizes with direction signs.
+        padded_timestamps : np.ndarray[float64]
+            Corresponding timestamps (may be longer than input if dummies
+            were injected).
+        """
+        raise NotImplementedError()
+
+
+class ConstantPadding(PaddingStrategy):
+    """Uniform size padding — naive baseline defense.
+
+    Pads every packet to a uniform target size calculated from the overhead
+    budget.  Does **not** inject dummy packets or alter timing.
+
+    Purpose: demonstrate that size-only padding is insufficient against the
+    Deep Fingerprinting model, because packet count, direction sequence,
+    and timing remain unchanged.
+    """
+
+    def apply(self, sizes, timestamps, rng):
+        if len(sizes) == 0:
+            return sizes.astype(np.int32), timestamps
+
+        abs_sizes = np.abs(sizes)
+        signs = np.sign(sizes)
+        original_volume = np.sum(abs_sizes)
+        target_volume = original_volume * (1 + self.overhead_percent / 100)
+
+        # Uniform target: spread the total budget evenly across all packets
+        target_size = int(np.ceil(target_volume / len(sizes)))
+        target_size = min(target_size, self.max_packet_size)
+
+        padded = np.maximum(abs_sizes, target_size).astype(np.int32)
+        return padded * signs, timestamps
+
+
+class AdaptivePadding(PaddingStrategy):
+    """Size quantization + dummy injection — **main defense contribution**.
+
+    The overhead budget is spent in two phases:
+
+    Phase 1 — Size quantization
+        Every packet is rounded *up* to the nearest power-of-two boundary
+        (64, 128, 256, 512, 1024, 1500).  This collapses the fine-grained
+        size distribution into a small number of bins, eliminating one of
+        the strongest features used by DF.
+
+    Phase 2 — Dummy packet injection
+        Whatever overhead budget remains after quantization is converted
+        into MTU-sized dummy packets placed at uniformly random positions
+        within the trace, with random directions (±).  This disrupts three
+        additional feature dimensions: packet *count*, *directional
+        pattern*, and *trace length*.
+    """
+
+    # Quantization boundaries (bytes).  Power-of-2 up to 1024 then MTU.
+    SIZE_BOUNDARIES = np.array([64, 128, 256, 512, 1024, 1500], dtype=np.int32)
+
+    def apply(self, sizes, timestamps, rng):
+        if len(sizes) == 0:
+            return sizes.astype(np.int32), timestamps
+
+        abs_sizes = np.abs(sizes)
+        signs = np.sign(sizes)
+        original_volume = float(np.sum(abs_sizes))
+        total_budget = original_volume * self.overhead_percent / 100.0
+
+        # --- Phase 1: quantize sizes -----------------------------------------
+        quantized = self._quantize(abs_sizes)
+        quantize_cost = float(np.sum(quantized)) - original_volume
+
+        # --- Phase 2: inject dummies with remaining budget --------------------
+        remaining_budget = max(0.0, total_budget - quantize_cost)
+        n_dummy = int(remaining_budget / self.max_packet_size)
+
+        real_sizes = (quantized * signs).astype(np.int32)
+
+        if n_dummy > 0:
+            return self._inject_dummies(real_sizes, timestamps, n_dummy, rng)
+
+        return real_sizes, timestamps
+
+    # -- helpers --
+
+    def _quantize(self, abs_sizes: np.ndarray) -> np.ndarray:
+        """Round each size *up* to the nearest boundary."""
+        indices = np.searchsorted(self.SIZE_BOUNDARIES, abs_sizes)
+        indices = np.clip(indices, 0, len(self.SIZE_BOUNDARIES) - 1)
+        return self.SIZE_BOUNDARIES[indices]
+
+    def _inject_dummies(self, real_sizes, timestamps, n_dummy, rng):
+        dummy_sizes = np.full(n_dummy, self.max_packet_size, dtype=np.int32)
+        dummy_dirs = rng.choice(np.array([-1, 1], dtype=np.int32), size=n_dummy)
+
+        t_start, t_end = timestamps[0], timestamps[-1]
+        if t_end > t_start:
+            dummy_times = np.sort(rng.uniform(t_start, t_end, n_dummy))
+        else:
+            dummy_times = np.full(n_dummy, t_start)
+
+        all_sizes = np.concatenate([real_sizes, dummy_sizes * dummy_dirs])
+        all_times = np.concatenate([timestamps, dummy_times])
+        order = np.argsort(all_times, kind='stable')
+
+        return all_sizes[order], all_times[order]
+
+
+class BurstPadding(PaddingStrategy):
+    """Burst-aware padding with targeted dummy injection.
+
+    The defence budget is partitioned: **60 %** for burst-region size
+    padding, **40 %** for dummy injection near burst boundaries.
+
+    Phase 1 — Burst detection
+        A *burst* is a window of ``burst_window_ms`` milliseconds that
+        contains at least ``burst_threshold`` packets.
+
+    Phase 2 — Burst size padding
+        All packets inside detected bursts are padded towards MTU.
+        If the burst budget is insufficient for full MTU padding, a
+        proportional scale-back is applied.
+
+    Phase 3 — Dummy injection near burst boundaries
+        Dummy MTU packets are placed with small random jitter around the
+        start/end times of detected bursts, disrupting the burst shape
+        that DF relies on.
+    """
+
+    BURST_BUDGET_FRACTION = 0.6   # 60 % of budget for burst size padding
+    DUMMY_BUDGET_FRACTION = 0.4   # 40 % for dummy injection
+
+    def __init__(self, overhead_percent: float, max_packet_size: int = 1500,
+                 burst_window_ms: float = 100, burst_threshold: int = 5):
+        super().__init__(overhead_percent, max_packet_size)
+        self.burst_window_ms = burst_window_ms
+        self.burst_threshold = burst_threshold
+
+    def apply(self, sizes, timestamps, rng):
+        if len(sizes) == 0:
+            return sizes.astype(np.int32), timestamps
+
+        abs_sizes = np.abs(sizes)
+        signs = np.sign(sizes)
+        original_volume = float(np.sum(abs_sizes))
+        total_budget = original_volume * self.overhead_percent / 100.0
+        padded = abs_sizes.copy()
+
+        # --- Phase 1: detect bursts ------------------------------------------
+        bursts = self._detect_bursts(timestamps)
+
+        # --- Phase 2: pad burst packets towards MTU --------------------------
+        burst_budget = total_budget * self.BURST_BUDGET_FRACTION
+
+        if bursts:
+            # Cost of full MTU padding in burst regions
+            full_burst_cost = 0.0
+            for s, e in bursts:
+                full_burst_cost += np.sum(self.max_packet_size - abs_sizes[s:e])
+
+            if full_burst_cost > 0:
+                scale = min(1.0, burst_budget / full_burst_cost)
+                for s, e in bursts:
+                    target = abs_sizes[s:e] + (self.max_packet_size - abs_sizes[s:e]) * scale
+                    padded[s:e] = np.minimum(target, self.max_packet_size)
+
+        real_sizes = (padded * signs).astype(np.int32)
+
+        # --- Phase 3: inject dummies near burst boundaries --------------------
+        dummy_budget = total_budget * self.DUMMY_BUDGET_FRACTION
+        n_dummy = int(dummy_budget / self.max_packet_size)
+
+        if n_dummy > 0 and bursts:
+            return self._inject_near_bursts(
+                real_sizes, timestamps, bursts, n_dummy, rng)
+        elif n_dummy > 0:
+            # No bursts detected — scatter dummies uniformly
+            return AdaptivePadding._inject_dummies(
+                self, real_sizes, timestamps, n_dummy, rng)
+
+        return real_sizes, timestamps
+
+    # -- helpers --
+
+    def _detect_bursts(self, timestamps) -> List[Tuple[int, int]]:
+        bursts: List[Tuple[int, int]] = []
+        i, n = 0, len(timestamps)
+        window_s = self.burst_window_ms / 1000.0
+
+        while i < n:
+            j = i
+            while j < n and timestamps[j] < timestamps[i] + window_s:
+                j += 1
+            if j - i >= self.burst_threshold:
+                bursts.append((i, j))
+                i = j
+            else:
+                i += 1
+        return bursts
+
+    def _inject_near_bursts(self, real_sizes, timestamps, bursts, n_dummy, rng):
+        dummy_sizes = np.full(n_dummy, self.max_packet_size, dtype=np.int32)
+        dummy_dirs = rng.choice(np.array([-1, 1], dtype=np.int32), size=n_dummy)
+
+        # Collect burst boundary times
+        boundary_times = []
+        for s, e in bursts:
+            boundary_times.append(timestamps[s])
+            boundary_times.append(timestamps[min(e - 1, len(timestamps) - 1)])
+        boundary_times = np.array(boundary_times)
+
+        # Place dummies near boundaries with small jitter
+        base = rng.choice(boundary_times, size=n_dummy, replace=True)
+        jitter = rng.uniform(-0.05, 0.05, size=n_dummy)
+        dummy_times = np.clip(base + jitter, timestamps[0], timestamps[-1])
+
+        all_sizes = np.concatenate([real_sizes, dummy_sizes * dummy_dirs])
+        all_times = np.concatenate([timestamps, dummy_times])
+        order = np.argsort(all_times, kind='stable')
+
+        return all_sizes[order], all_times[order]
+
+
+# ---------------------------------------------------------------------------
+# Strategy factory
+# ---------------------------------------------------------------------------
+
+def get_padding_strategy(name: str, overhead: float,
+                         config: dict = None) -> PaddingStrategy:
+    config = config or {}
+    if name == "constant":
+        return ConstantPadding(overhead)
+    if name == "adaptive":
+        return AdaptivePadding(overhead)
+    if name == "burst":
+        return BurstPadding(
+            overhead,
+            burst_window_ms=config.get("burst_window_ms", 100),
+            burst_threshold=config.get("burst_threshold", 5))
+    raise ValueError(f"Unknown padding strategy: {name}")
+
+
+# ---------------------------------------------------------------------------
+# Main processing pipeline
+# ---------------------------------------------------------------------------
+
+def apply_padding_to_traces(input_file: str, output_file: str,
+                            strategy: str, overhead: float):
+    """Read traces from *input_file*, apply padding, write to *output_file*."""
+    logger.info("Strategy=%s  overhead=%s%%  input=%s", strategy, overhead, input_file)
+    padding = get_padding_strategy(strategy, overhead)
+
+    with h5py.File(input_file, 'r') as infile:
+        if 'sizes' not in infile or 'timestamps' not in infile:
+            logger.error("Input HDF5 must contain 'sizes' and 'timestamps' datasets.")
+            sys.exit(1)
+
+        d_sizes = infile['sizes']
+        d_times = infile['timestamps']
+        n_traces = len(d_sizes)
+        logger.info("Found %d traces.", n_traces)
+
+        out_sizes: list = []
+        out_times: list = []
+
+        for i in range(n_traces):
+            # Deterministic per-trace seed for reproducibility
+            rng = np.random.RandomState(seed=i * 1000 + int(overhead))
+
+            sizes_i = np.asarray(d_sizes[i])
+            times_i = np.asarray(d_times[i])
+
+            padded_sizes, padded_times = padding.apply(sizes_i, times_i, rng)
+
+            out_sizes.append(np.asarray(padded_sizes, dtype=np.int32))
+            out_times.append(np.asarray(padded_times, dtype=np.float64))
+
+            if (i + 1) % 1000 == 0:
+                logger.info("  processed %d / %d traces", i + 1, n_traces)
+
+        # ---- write output ----------------------------------------------------
+        logger.info("Writing padded traces to %s ...", output_file)
+        Path(output_file).parent.mkdir(parents=True, exist_ok=True)
+
+        with h5py.File(output_file, 'w') as outfile:
+            # Preserve labels structure exactly (group or dataset)
+            if 'labels' in infile:
+                infile.copy('labels', outfile)
+
+            dt_int = h5py.special_dtype(vlen=np.dtype('int32'))
+            dt_float = h5py.special_dtype(vlen=np.dtype('float64'))
+
+            ds_sizes = outfile.create_dataset('sizes', (n_traces,), dtype=dt_int)
+            ds_times = outfile.create_dataset('timestamps', (n_traces,), dtype=dt_float)
+
+            for i in range(n_traces):
+                ds_sizes[i] = out_sizes[i]
+                ds_times[i] = out_times[i]
+
+    logger.info("Done.  %d traces written.", n_traces)
+
+
+# ---------------------------------------------------------------------------
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__,
+                                     formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("strategy", choices=["constant", "adaptive", "burst"],
+                        help="Padding strategy")
+    parser.add_argument("overhead", type=float,
+                        help="Overhead budget (percentage of original volume)")
+    parser.add_argument("input", help="Input HDF5 file with sizes/timestamps")
+    parser.add_argument("output", help="Output HDF5 file")
+
+    args = parser.parse_args()
+    apply_padding_to_traces(args.input, args.output, args.strategy, args.overhead)

@@ -1,0 +1,49 @@
+---
+# Input traces from fetch-any-quic workflow
+mon_traces: ../fetch-any-quic/results/traces/monitored-traces.hdf
+
+# Padding strategies to evaluate:
+#   constant : uniform size padding only (naive baseline)
+#   adaptive : size quantization + dummy injection (main contribution)
+#   burst    : burst-aware padding + targeted dummy injection
+padding_strategies:
+  - constant
+  - adaptive
+  - burst
+
+# Padding overhead percentages to test (% of original traffic volume).
+# Each strategy will be evaluated at every level.
+padding_overheads: [5, 10, 25, 50, 100]
+
+# Classifier to use for evaluation
+classifiers: ["dfnet"]
+
+# GPU configuration per classifier
+n_gpus:
+  dfnet: 1
+
+# Thread configuration per classifier
+n_threads:
+  dfnet: 2
+
+# Number of train/test repetitions for statistical significance
+n_repetitions: 10
+
+# Padding-specific parameters
+padding:
+  max_packet_size: 1500
+  min_packet_size: 40
+
+  # Burst detection parameters (used by burst strategy)
+  burst_window_ms: 100
+  burst_threshold: 5
+
+# Feature extraction
+features:
+  n_features: 5000
+  feature_type: sizes
+
+# Train/test split ratios
+splits:
+  test_ratio: 0.3
+  validation_ratio: 0.2

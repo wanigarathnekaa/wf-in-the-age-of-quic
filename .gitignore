@@ -21,3 +21,4 @@ results/
 .snakemake
 *.lock
 .pytype
+/venv

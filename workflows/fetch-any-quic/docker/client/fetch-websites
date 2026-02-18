@@ -11,7 +11,7 @@ Options:
     --versions csl
         A comma-separated list of versions to download for each URL.
         Versions can be repeated to be downloaded it multiple times.
-        The pseudo-versin "tcp" will perform the download without QUIC
+        The pseudo-version "tcp" will perform the download without QUIC
         [default: tcp].
 
     --repetitions count
@@ -36,7 +36,7 @@ Options:
         [default: 3].
 
     --attempts-per-protocol
-        If present, --max-attempts failures for a URL only disqualfies
+        If present, --max-attempts failures for a URL only disqualifies
         the protocol being collected.
 
     --driver-path path
@@ -55,8 +55,13 @@ Options:
 import logging
 import pathlib
 import asyncio
+import subprocess
+import time
 from typing import Optional
 from collections import Counter
+
+# Import Selenium to patch the driver
+from selenium import webdriver
 
 import doceasy
 from doceasy import Or, Use, And
@@ -67,6 +72,50 @@ from lab.fetch_websites import (
 from lab.sniffer import TCPDumpPacketSniffer
 
 _LOGGER = logging.getLogger(pathlib.Path(__file__).name)
+
+# ==============================================================================
+# PROXY PATCHING LOGIC (HTTP Proxy Support)
+# ==============================================================================
+_OriginalChrome = webdriver.Chrome
+
+class ProxiedChrome(_OriginalChrome):
+    """Intercept webdriver.Chrome to route traffic through the MITM QUIC proxy.
+
+    ChromiumFactory.chrome_options() adds --enable-quic and
+    --origin-to-force-quic-on=... *before* calling webdriver.Chrome().
+    By the time __init__ runs, those flags are already present in
+    options._arguments, so we can safely remove them and inject the
+    proxy-specific flags instead.
+    """
+    def __init__(self, *args, **kwargs):
+        # Retrieve ChromeOptions from kwargs (handles both 'options' and
+        # older 'chrome_options' parameter names)
+        options = kwargs.get('options') or kwargs.get('chrome_options')
+        if options is None:
+            options = webdriver.ChromeOptions()
+            kwargs['options'] = options
+
+        # Remove conflicting QUIC flags added by the lab library
+        if hasattr(options, '_arguments'):
+            options._arguments = [
+                arg for arg in options._arguments
+                if not (arg.startswith('--origin-to-force-quic-on')
+                        or arg == '--enable-quic')
+            ]
+
+        # Route all traffic through the local MITM QUIC proxy
+        options.add_argument('--proxy-server=http://127.0.0.1:1337')
+        # Chrome must NOT speak QUIC itself — the proxy handles that
+        options.add_argument('--disable-quic')
+        # Accept the proxy's MITM certificates
+        options.add_argument('--ignore-certificate-errors')
+
+        _LOGGER.debug("Chrome arguments: %s", options._arguments)
+        super().__init__(*args, **kwargs)
+
+# Apply the patch so ChromiumSessionFactory uses our class automatically
+webdriver.Chrome = ProxiedChrome
+# ==============================================================================
 
 
 def _make_counter(version_str: str, repetitions: int) -> Counter:
@@ -98,43 +147,112 @@ async def main(
         format='[%(asctime)s] %(name)s - %(levelname)s - %(message)s',
         level=logging.INFO)
     _LOGGER.info("Running script.")
+    _LOGGER.info(f"Parameters: versions={versions}, repetitions={repetitions}, delay={delay}, "
+                 f"max_attempts={max_attempts}, driver_path={driver_path}, snaplen={snaplen}, "
+                 f"no_html={no_html}, iface={iface}")
 
-    urls = [url for (url, ) in urlfile]
-    if not urls:
-        _LOGGER.info("No URLs provided to fetch.")
-        return
+    # ---------------------------------------------------------
+    # 1. Start the Custom QUIC Proxy
+    # ---------------------------------------------------------
+    _LOGGER.info("Starting Custom QUIC Proxy (WTF-PAD enabled)...")
+    proxy_proc = None
+    try:
+        # Start the proxy in the background using the binary we built
+        # We redirect stdout/stderr to capture logs if it crashes early
+        proxy_proc = subprocess.Popen(
+            ["/usr/local/bin/quic-proxy"],
+            stdout=subprocess.PIPE,  # Capture output for debugging if needed
+            stderr=subprocess.STDOUT,
+            text=True
+        )
+        
+        # Wait briefly to ensure the proxy initializes and binds to the port
+        time.sleep(2)
+        
+        # Check if it crashed immediately
+        poll_result = proxy_proc.poll()
+        if poll_result is not None:
+            stdout, _ = proxy_proc.communicate()
+            _LOGGER.error(f"QUIC Proxy failed to start (Exit Code: {poll_result})")
+            _LOGGER.error(f"Proxy Output:\n{stdout}")
+            proxy_proc = None
+            raise RuntimeError("QUIC Proxy failed to initialize")
+            
+        _LOGGER.info("QUIC Proxy started successfully (PID: %s)", proxy_proc.pid)
 
-    sampler = ProtocolSampler(
-        sniffer=TCPDumpPacketSniffer(snaplen=snaplen, iface=iface),
-        session_factory=ChromiumSessionFactory(driver_path=driver_path),
-        delay=delay, max_attempts=max_attempts,
-        attempts_per_protocol=attempts_per_protocol)
+    except Exception as e:
+        _LOGGER.exception("Failed to launch QUIC proxy subprocess: %s", str(e))
+        # Don't return immediately - we still want to attempt fetching
+        _LOGGER.warning("Continuing without proxy - traffic will NOT use QUIC padding")
 
-    version_ctr = version_ctr or _make_counter(versions, repetitions)
-    async for result in sampler.sample_multiple((urls, version_ctr)):
-        if no_html:
-            result['page_source'] = None
-        outfile.write(encode_result(result))
-        outfile.write('\n')
-        outfile.flush()
+    try:
+        # Filter out empty lines and comments
+        urls = [url for (url, ) in urlfile if url.strip() and not url.startswith('#')]
+        if not urls:
+            _LOGGER.info("No URLs provided to fetch.")
+            return
 
+        # Initialize the sampler
+        # We default to 'eth0' if no interface is provided, standard for Docker/Linux
+        target_iface = iface or 'eth0'
+        _LOGGER.info(f"Packet capturing on interface: {target_iface}")
+
+        sampler = ProtocolSampler(
+            sniffer=TCPDumpPacketSniffer(snaplen=snaplen, iface=target_iface),
+            session_factory=ChromiumSessionFactory(driver_path=driver_path),
+            delay=delay, max_attempts=max_attempts,
+            attempts_per_protocol=attempts_per_protocol)
+
+        # Use provided version counter, or create one from versions string
+        if version_ctr is None:
+            # Default to 'quic=1' if neither version_ctr nor versions is provided
+            versions = versions or 'quic=1'
+            version_ctr = _make_counter(versions, repetitions)
+        
+        _LOGGER.info(f"Protocol versions to fetch: {version_ctr}")
+        
+        # Run the sampling loop
+        async for result in sampler.sample_multiple((urls, version_ctr)):
+            if no_html:
+                result['page_source'] = None
+            outfile.write(encode_result(result))
+            outfile.write('\n')
+            outfile.flush()
+
+    finally:
+        # ---------------------------------------------------------
+        # 2. Cleanup: Stop the Proxy
+        # ---------------------------------------------------------
+        if proxy_proc:
+            _LOGGER.info("Stopping Custom QUIC Proxy...")
+            proxy_proc.terminate()
+            try:
+                proxy_proc.wait(timeout=5)
+                _LOGGER.info("Proxy stopped gracefully")
+            except subprocess.TimeoutExpired:
+                _LOGGER.warning("Proxy did not stop gracefully, killing it.")
+                proxy_proc.kill()
+        else:
+            _LOGGER.info("Proxy was not running, skipping cleanup")
+        
     _LOGGER.info("Script complete.")
 
 
 if __name__ == '__main__':
-    asyncio.run(
-        main(**doceasy.doceasy(__doc__, doceasy.Schema({
-            'URLFILE': doceasy.CsvFile(mode='r', default='-'),
-            'OUTFILE': doceasy.File(mode='w', default='-'),
-            '--versions': str,
-            '--driver-path': str,
-            '--delay': Use(float),
-            '--repetitions': Use(int),
-            '--max-attempts': Use(int),
-            '--attempts-per-protocol': bool,
-            '--snaplen': Or(None, Use(int)),
-            '--version-ctr': Or(None, And(doceasy.Mapping(int), Use(Counter))),
-            '--no-html': bool,
-            '--iface': Or(None, str),
-        }, ignore_extra_keys=True)))
-    )
+    # Let doceasy/docopt parse sys.argv normally — no custom reconstruction
+    args = doceasy.doceasy(__doc__, doceasy.Schema({
+        'URLFILE': doceasy.CsvFile(mode='r', default='-'),
+        'OUTFILE': doceasy.File(mode='w', default='-'),
+        '--versions': str,
+        '--driver-path': str,
+        '--delay': Use(float),
+        '--repetitions': Use(int),
+        '--max-attempts': Use(int),
+        '--attempts-per-protocol': bool,
+        '--snaplen': Or(None, Use(int)),
+        '--version-ctr': Or(None, And(doceasy.Mapping(int), Use(Counter))),
+        '--no-html': bool,
+        '--iface': Or(None, str),
+    }, ignore_extra_keys=True))
+
+    asyncio.run(main(**args))

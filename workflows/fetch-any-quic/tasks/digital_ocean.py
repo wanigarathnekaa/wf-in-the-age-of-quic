@@ -4,10 +4,12 @@ from invoke import task
 
 from . import build_image
 
-REGIONS = ('fra1', 'nyc3', 'blr1')
-SSH_PUBKEY = "TO_BE_ADDED"
+#REGIONS = ('blr1',)
+REGIONS = ('sgp1',)
+#SSH_PUBKEY = "TO_BE_ADDED"
+SSH_PUBKEY = "/home/kavisha/.ssh/id_ed25520.pub"
 DEFAULT_DROPLET_PREFIX = "wg-gateway"
-API_TOKEN = "TO_BE_ADDED"
+API_TOKEN = "REDACTED_DO_TOKEN"
 
 
 @task
@@ -50,7 +52,7 @@ def ls_containers(ctx, gateway_prefix=DEFAULT_DROPLET_PREFIX):
 def create_droplet(ctx, name, region, size="s-1vcpu-1gb"):
     """Create a digital ocean droplet."""
     options = {
-        "image": "ubuntu-20-04-x64", "region": region,
+        "image": "ubuntu-22-04-x64", "region": region,
         "access-token": API_TOKEN, "size": size, "tags": "jsmith"
     }
     args = ["docker-machine create --driver digitalocean"]

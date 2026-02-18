@@ -1,13 +1,18 @@
 ---
 mon_traces: ../fetch-any-quic/results/traces/monitored-traces.hdf
-unmon_traces: ../fetch-any-quic/results/traces/unmonitored-traces.hdf
+#unmon_traces: ../fetch-any-quic/results/traces/unmonitored-traces.hdf
 
 # Tags of the classifiers to evaluate the experiment on
-classifiers: ["dfnet", "varcnn-time", "varcnn-sizes", "p1fp", "kfp"]
+#classifiers: ["dfnet", "varcnn-time", "varcnn-sizes", "p1fp", "kfp"]
+classifiers: ["dfnet"]
+
 # The number of GPUs used by each classifier
-n_gpus: {dfnet: 2, varcnn-time: 2, varcnn-sizes: 2, p1fp: 1, kfp: 0}
+#n_gpus: {dfnet: 2, varcnn-time: 2, varcnn-sizes: 2, p1fp: 1, kfp: 0}
+n_gpus: {dfnet: 2}
+
 # The number of threads used by each classifier
-n_threads: {dfnet: 2, varcnn-time: 2, varcnn-sizes: 2, p1fp: 2, kfp: 4}
+#n_threads: {dfnet: 2, varcnn-time: 2, varcnn-sizes: 2, p1fp: 2, kfp: 4}
+n_threads: {dfnet: 2}
 
 # Minimum packet size thresholds to evaluate
 thresholds: [1, 130, 175]

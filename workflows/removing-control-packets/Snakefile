@@ -1,5 +1,5 @@
 """Experiment to check the impact of removing control packets from the
-traces.
+traces using DeepFingerprinting attack.
 """
 configfile: "config/config.yaml"
 
@@ -8,17 +8,11 @@ configfile: "config/config.yaml"
 # ----------------------
 wildcard_constraints:
     threshold="\d+",
-    classifier="|".join(config["classifiers"]),
+    classifier="dfnet",
     rep="\d{2}"
 
-
-CPU_CLASSIFIERS = ["kfp"] if "kfp" in config["classifiers"] else []
-GPU_CLASSIFIERS = [c for c in config["classifiers"] if c not in CPU_CLASSIFIERS]
-
-# Set the GPU resource to one as tensorflow will by default use all available GPUs for
-# any given experiment.
+# Set the GPU resource to one as tensorflow will by default use all available GPUs
 workflow.global_resources.setdefault("gpus", 1)
-
 
 # ------------------
 # Rules
@@ -29,22 +23,19 @@ rule default:
     """Create all targets necessary for the analysis as well as the filtered dataset."""
     input:
         "results/filtered/monitored-traces.hdf",
-        "results/filtered/unmonitored-traces.hdf",
         "results/plots/packet-size-ecdf.pgf",
         "results/plots/score-vs-min-packet-size-prcurve.pgf"
-
 
 rule select_traces:
     """Select the traces to be used for the experiment."""
     input:
-        monitored=config["mon_traces"],
-        unmonitored=config["unmon_traces"]
+        monitored=config["mon_traces"]
     output:
         "results/trace-dataset.hdf"
     log:
         "results/logs/select-traces.log"
     shell: """\
-        scripts/select-traces {input.monitored} {input.unmonitored} {output} \
+        ./scripts/select-traces {input.monitored} {output} \
             2> >(tee {log} >&2)
         """
 
@@ -60,9 +51,8 @@ rule remove_small_packets:
         threshold="{threshold}"
     shell: "scripts/remove-small-packets {params.threshold} {input} {output} 2> {log}"
 
-
 rule extract_filtered_features:
-    """Extract the features for each classifier."""
+    """Extract the features for dfnet classifier."""
     input:
         rules.remove_small_packets.output
     output:
@@ -72,7 +62,7 @@ rule extract_filtered_features:
     params:
         threshold="{threshold}"
     threads: workflow.cores
-    shell: "scripts/extract-features {input} {output} 2> >(tee {log} >&2)"
+    shell: "../common/scripts/extract-features {input} {output} 2> >(tee {log} >&2)"
 
 rule split_traces:
     """Select the indicies of splits to be used in the experiments."""
@@ -84,79 +74,80 @@ rule split_traces:
         "results/split-indices-{threshold}.log"
     shell: "scripts/split-traces {input} {output} 2> {log}"
 
-
 rule single_classifier_result:
-    """The result of a classifier evaluated on a single split."""
+    """The result of dfnet evaluated on a single split."""
     input:
         dataset=rules.extract_filtered_features.output,
         splits=rules.split_traces.output
     output:
-        "results/{classifier}/predictions-{threshold}-{rep}.csv"
+        "results/dfnet/predictions-{threshold}-{rep}.csv"
     log:
-        "results/{classifier}/predictions-{threshold}-{rep}.log"
+        "results/dfnet/predictions-{threshold}-{rep}.log"
     resources:
-        gpus=lambda w: config["n_gpus"][w["classifier"]]
-    threads: lambda w: config["n_threads"][w["classifier"]]
+        gpus=config["n_gpus"]["dfnet"]
+    threads: config["n_threads"]["dfnet"]
     params:
-        classifier="{classifier}",
         lineno=lambda w: int(w["rep"]) + 1
     shell: """\
-        scripts/evaluate-classifier --classifier-args n_jobs={threads} \
-            {params.classifier} {input.dataset} \
+        ../common/scripts/evaluate-classifier --classifier-args n_jobs={threads} \
+            dfnet {input.dataset} \
             <(sed -n '{params.lineno}p' {input.splits}) {output} 2> {log}
         """
+# rule single_classifier_result:
+#     input:
+#         features="results/features-{threshold}.hdf",
+#         splits="results/split-indices-{threshold}.json"
+#     output:
+#         predictions="results/dfnet/predictions-{threshold}-{rep}.csv"
+#     log:
+#         "results/dfnet/predictions-{threshold}-{rep}.log"
+#     threads: 2
+#     resources:
+#         tmpdir="/tmp", gpus=1
+#     shell:
+#         """
+#         split_file=$(mktemp)
+#         sed -n '{wildcards.rep}p' {input.splits} > $split_file
+#         scripts/evaluate-classifier --classifier-args n_jobs=2 \
+#             dfnet {input.features} $split_file {output.predictions} \
+#             2> {log}
+#         rm $split_file
+#         """
 
 
-rule classifier_results__gpu:
-    """Generate results for all GPU classifiers."""
+rule classifier_results:
+    """Generate results for dfnet classifier."""
     input:
-        expand("results/{classifier}/predictions-{threshold}-{rep:02d}.csv",
-               classifier=GPU_CLASSIFIERS, rep=range(config["n_repetitions"]),
+        expand("results/dfnet/predictions-{threshold}-{rep:02d}.csv",
+               rep=range(config["n_repetitions"]),
                threshold=config["thresholds"])
-
-
-rule classifier_results__cpu:
-    """Generate results for all CPU classifiers."""
-    input:
-        expand("results/{classifier}/predictions-{threshold}-{rep:02d}.csv",
-               classifier=CPU_CLASSIFIERS, rep=range(config["n_repetitions"]),
-               threshold=config["thresholds"])
-
 
 rule final_filtered_traces:
-    """Remove packets below the configured threshold from the monitored and
-    unmonitored traces."""
+    """Remove packets below the configured threshold from the monitored traces."""
     input:
-        monitored=config["mon_traces"],
-        unmonitored=config["unmon_traces"]
+        monitored=config["mon_traces"]
     output:
-        monitored="results/filtered/monitored-traces.hdf",
-        unmonitored="results/filtered/unmonitored-traces.hdf"
+        monitored="results/filtered/monitored-traces.hdf"
     params:
         size=config["min_packet_size"]
-    shell: """\
-        scripts/remove-small-packets {params.size} {input.monitored} {output.monitored}
-        scripts/remove-small-packets {params.size} {input.unmonitored} {output.unmonitored}
-        """
-
+    shell: "scripts/remove-small-packets {params.size} {input.monitored} {output.monitored}"
 
 rule size_analysis:
     """Create the plots of packet sizes and classification results."""
     input:
         rules.select_traces.output,
-        expand("results/{classifier}/predictions-{threshold}-{rep:02d}.csv",
-               classifier=config["classifiers"], rep=range(config["n_repetitions"]),
+        expand("results/dfnet/predictions-{threshold}-{rep:02d}.csv",
+               rep=range(config["n_repetitions"]),
                threshold=config["thresholds"])
     output:
         "results/plots/packet-size-ecdf.pgf"
     shell: "jupyter nbconvert --execute --inplace notebooks/min-size-analysis.ipynb"
 
-
 rule control_packets_pr_curve:
     """Create the precision recall curves of the classification results."""
     input:
-        expand("results/{classifier}/predictions-{threshold}-{rep:02d}.csv",
-               classifier=config["classifiers"], rep=range(config["n_repetitions"]),
+        expand("results/dfnet/predictions-{threshold}-{rep:02d}.csv",
+               rep=range(config["n_repetitions"]),
                threshold=config["thresholds"])
     output:
         "results/plots/score-vs-min-packet-size-prcurve.pgf"

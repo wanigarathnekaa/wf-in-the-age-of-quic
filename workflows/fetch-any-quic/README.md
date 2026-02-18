@@ -2,6 +2,8 @@
 
 This workflow fetches web-pages using the QUIC and TCP protocols, converts these fetches to vectors of sizes and timestamps, and counts the number of resources fetched with each protocol.
 
+**Note:** QUIC traces collected by this workflow now include WTF-PAD (Website Traffic Fingerprinting PADding) defense mechanism, which adds timing-based padding packets to protect against website fingerprinting attacks.
+
 This is likely the most complicated workflow in the entire project as it orchestrates multiple browser instances and gateways in docker containers.
 
 ## Data Availability Statements

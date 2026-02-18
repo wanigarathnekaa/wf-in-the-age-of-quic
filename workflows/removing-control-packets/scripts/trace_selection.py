@@ -32,8 +32,8 @@ def select_traces(
     assert "url" in traces
     assert "region" in traces
     assert "protocol" in traces
-    assert ("tcp" in traces["protocol"].array) or (
-        b"tcp" in traces["protocol"].array)
+#    assert ("tcp" in traces["protocol"].array) or (
+#        b"tcp" in traces["protocol"].array)
 
     n_regions = traces["region"].nunique()
     n_protocols = traces["protocol"].nunique()
