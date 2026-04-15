@@ -18,6 +18,8 @@
 set -e
 
 DOCKER_RUN_ARGS=()
+# Ensure linux/amd64 platform (image contains x86_64 Chrome binaries)
+DOCKER_RUN_ARGS+=(--platform linux/amd64)
 # Disable the log driver so that if the output is streamed, it doesnt saturate
 # docker's logs
 DOCKER_RUN_ARGS+=(-i --rm --log-driver none)

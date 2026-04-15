@@ -2,7 +2,7 @@
 urls_file: ../identify-quic-sites/results/profile-domains/urls-with-version.csv
 tlds_file: ../identify-quic-sites/results/all-domains/tlds-alpha-by-domain.txt
 
-n_monitored: 79
+n_monitored: 100
 
 # SSH ids of running machines for deploying the gateway
 gateway_nodes:
@@ -14,17 +14,17 @@ n_clients_per_vpn: 2
 # The number of batches that the monitored traces are collected over
 n_batches:
   monitored: 10
-  unmonitored: 0
+  unmonitored: 1
 
 # The number of traces per protocol to collect on each VPN. These are
 # distributed across the clients of the VPN
 traces_per_vpn:
   monitored: { quic: 100, tcp: 0 }
-  unmonitored: { quic: 0, tcp: 0 }
+  unmonitored: { quic: 1, tcp: 0 }
 
 # For the unmonitored URLs, failures should not result in the URL being
 # completedly abandonded
-keep_collecting_unmonitored: false
+keep_collecting_unmonitored: true
 
 # The size to which to truncate packets
 snaplen: 1500

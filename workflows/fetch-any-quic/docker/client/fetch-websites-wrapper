@@ -53,11 +53,10 @@ function cleanup {
 
 
 function fetch_websites_wrapper {
-    # Disable offloading on the ethernet interface.
-    if ! ethtool -K "${NET_INTERFACE}" tx off sg off tso off ufo off gso off gro off lro off; then
-        echo "Unable to disable offloading on ${NET_INTERFACE}" >&2
-        exit 1
-    fi
+    # Disable offloading on the ethernet interface (best-effort; some settings
+    # may not be changeable inside a container).
+    ethtool -K "${NET_INTERFACE}" tx off sg off tso off gso off gro off lro off 2>/dev/null || \
+        echo "Warning: could not fully disable offloading on ${NET_INTERFACE} (non-fatal)" >&2
 
     # Check if the WIREGUARD environment variable is not set
     if [[ "${WIREGUARD}" = "1" ]]; then 

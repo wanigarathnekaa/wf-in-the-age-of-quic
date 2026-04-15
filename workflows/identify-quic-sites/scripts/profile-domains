@@ -150,7 +150,7 @@ def main(domain_file, outfile, max_outstanding: int, timeout: float):
         format='[%(asctime)s] %(name)s - %(levelname)s - %(message)s',
         level=logging.INFO)
 
-    domains = pd.read_csv(domain_file, header=None, squeeze=True)
+    domains = pd.read_csv(domain_file, header=None).iloc[:, 0]
     _LOGGER.info("Profiling %d domains with timeout=%.2f and "
                  "max-outstanding=%d.", len(domains), timeout, max_outstanding)
 

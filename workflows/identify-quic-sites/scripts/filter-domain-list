@@ -48,8 +48,8 @@ def main(domain_file, outfile, tlds):
         format='[%(asctime)s] %(name)s - %(levelname)s - %(message)s',
         level=logging.INFO)
 
-    tlds = pd.read_csv(tlds, squeeze=True, comment='#', header=None).str.lower()
-    (pd.read_csv(domain_file, header=None, squeeze=True).str.lower()
+    tlds = pd.read_csv(tlds, comment='#', header=None).iloc[:, 0].str.lower()
+    (pd.read_csv(domain_file, header=None).iloc[:, 0].str.lower()
      .pipe(filter_by_tld, tlds=tlds)
      .to_csv(outfile, header=False, index=False))
 

@@ -22,3 +22,18 @@ results/
 *.lock
 .pytype
 /venv
+
+# OS files
+.DS_Store
+Thumbs.db
+
+# Local session artefacts
+*.phase1-venv/
+.phase1-venv/
+phase1-local.log
+phase1-traces/
+phase1-traces-sampled10/
+
+# IDE
+.vscode/
+.idea/

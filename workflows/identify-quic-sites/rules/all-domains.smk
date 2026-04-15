@@ -14,14 +14,14 @@ rule download_tlds:
         """
 
 rule download_top_list:
-    """Download a top 1-million list."""
+    """Download a top 1-million list (zipped CSV: rank,domain)."""
     output:
         link="results/all-domains/{list}.csv",
         real=f"results/all-domains/{{list}}-{_TODAY}.csv"
     params:
         url=lambda wild: config['top-lists'][wild.list]
     wildcard_constraints:
-        list="(umbrella-1m|alexa-1m)"
+        list="(umbrella-1m|tranco-1m)"
     shell: """
         wget -q {params.url} --output-document=/dev/stdout | zcat - > {output.real}
         ln --symbolic --relative {output.real} {output.link}
@@ -45,14 +45,14 @@ rule merge_top_lists:
     """Identify the 'unique' domains in the top lists."""
     input:
         majestic="results/all-domains/majestic-1m.csv",
-        alexa="results/all-domains/alexa-1m.csv",
+        tranco="results/all-domains/tranco-1m.csv",
         umbrella="results/all-domains/umbrella-1m.csv",
         tlds="results/all-domains/tlds-alpha-by-domain.txt"
     output:
         "results/all-domains/unique-top-list.csv"
     shell: """
         awk -F, 'BEGIN {{OFS=","}} NR != 1 {{print $1,$3}}' {input.majestic} \
-            | awk -F, '{{print $2}}' - {input.alexa} {input.umbrella} \
+            | awk -F, '{{print $2}}' - {input.tranco} {input.umbrella} \
             | tr -d '\r' \
             | sort | uniq -u | shuf \
             | scripts/filter-domain-list --tlds={input.tlds} > {output}

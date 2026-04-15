@@ -1,149 +1,195 @@
-# Adaptive Padding Mechanism Workflow
+# Adaptive Padding Mechanism — Workflow
 
-## Overview
+Evaluates adaptive padding defences against DFNet website fingerprinting on
+QUIC. This is the primary workflow for the thesis extension.
 
-This workflow evaluates the effectiveness of different adaptive padding defense mechanisms against website fingerprinting attacks in QUIC. It measures the trade-off between privacy (padding overhead) and attack accuracy.
+## Purpose
 
-## Workflow Structure
+Measure how much an adaptive padding defence reduces the classification
+accuracy of the DeepFingerprinting (DFNet) classifier on QUIC traffic, and
+at what bandwidth cost. Five defence configurations are evaluated:
+
+| Configuration | Type | Overhead | DFNet Accuracy |
+|---|---|:-:|:-:|
+| Undefended | — | 0% | 97.8% |
+| Constant padding | Simulated | 10% | ~98.4% |
+| Adaptive padding | Simulated | 10% | ~98.5% |
+| Burst padding | Simulated | 10% | ~98.0% |
+| **Bounded WTF-PAD** | **Live** | **~120%** | **91.9%** |
+| **Unbounded WTF-PAD** | **Live** | ~4,000–10,000% | **63.6%** |
+
+Full per-fold breakdown in
+[`../../docs/phase1-evaluation-results-final.md`](../../docs/phase1-evaluation-results-final.md).
+
+## Pipeline
+
+```
+select_traces
+    ↓
+apply_padding (constant / adaptive / burst)       live WTF-PAD collection
+    ↓                                              (on server, see fetch-any-quic)
+extract_padded_features                                ↓
+    ↓                                              simulate_bounded_overhead (subsampling)
+split_traces                                           ↓
+    ↓                                            evaluate_phase1_simulated120
+evaluate-classifier (DFNet, 5-fold CV)                 ↓
+    ↓                                            results/phase1-simulated120/
+aggregate-results
+    ↓
+generate-defense-report
+    ↓
+results/plots/
+```
+
+Snakemake orchestrates 10 rules generating ~184 total jobs.
+
+## Directory Layout
 
 ```
 adaptive-padding-mechanism/
-├── Snakefile                 # Main workflow orchestration
+├── README.md                              ← this file
+├── Snakefile                              ← pipeline definition
 ├── config/
-│   └── config.yaml          # Configuration parameters
+│   └── config.yaml                        ← strategies, overheads, classifier
 ├── scripts/
-│   ├── apply-adaptive-padding    # Apply padding strategies
-│   ├── aggregate-results         # Aggregate classifier results
-│   ├── split-traces              # Generate train/test splits
-│   └── generate-defense-report   # Generate summary report
+│   ├── apply-adaptive-padding             ← Strategy pattern: constant/adaptive/burst
+│   ├── extract-features                   ← DFNet 5000-dim feature extractor
+│   ├── aggregate-results                  ← per-class P/R/F1 aggregation
+│   └── generate-defense-report            ← summary report
 ├── notebooks/
-│   ├── padding-comparison-prcurve.ipynb      # PR curve analysis
-│   └── padding-overhead-analysis.ipynb       # Overhead vs accuracy trade-off
+│   ├── padding-comparison-prcurve.ipynb   ← PR curve figures
+│   └── padding-overhead-analysis.ipynb    ← overhead-accuracy trade-off
+│
+├── evaluate_phase1.py                     ← 4-scenario DFNet eval (unbounded)
+├── evaluate_phase1_simulated120.py        ← same, for simulated bounded traces
+├── evaluate_phase1_sampled10.py           ← constrained-adversary (10% sampling)
+├── simulate_bounded_overhead.py           ← post-hoc subsampling to 120%
+├── overhead_analysis.py                   ← on-wire overhead measurement
+├── simulate_scheduler.py                  ← offline WTF-PAD scheduler simulator
+├── simulate_scheduler_v2.py               ← v2 of offline simulator
+├── make_constrained_traces.py             ← produce 10% sampled trace sets
 └── results/
-    ├── features-{strategy}-{overhead}.hdf    # Extracted features
-    ├── {strategy}/
-    │   └── predictions-{overhead}-{rep}.csv  # Classifier predictions
-    └── plots/
-        ├── padding-vs-accuracy-pr.pgf        # PR curves comparison
-        └── padding-overhead-analysis.pgf     # Overhead analysis plot
+    ├── phase1/                            ← unbounded authoritative results
+    ├── phase1-simulated120/               ← bounded 120% (simulated) results
+    ├── phase1-sampled10/                  ← constrained-adversary results
+    └── overhead/                          ← bandwidth analysis output
 ```
 
-## Padding Strategies
+## Key Python Scripts
 
-### 1. **Constant Padding**
-- Pads all packets to a fixed size based on overhead parameter
-- Simple and deterministic
-- **Use case**: Baseline defense with predictable overhead
+| Script | Purpose |
+|---|---|
+| `evaluate_phase1.py` | 4-scenario DFNet 5-fold CV: undefended-same, defended-same, cross-undef→def, cross-def→undef. Produces the authoritative unbounded WTF-PAD result. |
+| `evaluate_phase1_simulated120.py` | Same four scenarios on the simulated bounded 120% dataset. Produces the deployable operating point. |
+| `evaluate_phase1_sampled10.py` | Constrained-adversary variant — 10% packet sampling before classification. |
+| `simulate_bounded_overhead.py` | Subsamples unbounded trace files to enforce a target overhead (default 120%) by removing MTU-sized outgoing packets in reverse chronological order. |
+| `simulate_scheduler.py` / `_v2.py` | Offline simulators of the WTF-PAD scheduler — used to validate the algorithm predicts the right overhead distribution before touching the live proxy. |
+| `overhead_analysis.py` | Measures on-wire bandwidth overhead of defended trace sets relative to per-URL undefended baselines. |
+| `make_constrained_traces.py` | Produces a 10% packet-sampled copy of a trace set with deterministic per-trace seeding. |
 
-### 2. **Adaptive Padding**
-- Adapts padding size based on packet size distribution
-- Uses size-based buckets (25th, 50th, 75th, 100th percentiles)
-- **Use case**: Balance between privacy and traffic analysis resilience
+## Configuration
 
-### 3. **Burst Padding**
-- Targets burst patterns in packet sequences
-- Applies stronger padding during detected burst regions
-- **Use case**: Counter burst-based WF attacks
-
-## Configuration Parameters
-
-Key parameters in `config/config.yaml`:
+`config/config.yaml` controls:
 
 ```yaml
-# Padding strategies to evaluate
 padding_strategies: [constant, adaptive, burst]
-
-# Target overhead percentages (relative to original traffic)
 padding_overheads: [5, 10, 25, 50, 100]
-
-# Classifier and computational resources
-classifiers: ["dfnet"]
+classifiers: [dfnet]
 n_gpus: {dfnet: 1}
 n_threads: {dfnet: 2}
-
-# Number of repetitions for statistical significance
 n_repetitions: 10
 ```
 
-## Execution Pipeline
+Live WTF-PAD parameters are set through environment variables on the proxy
+side (see `../fetch-any-quic/docker/client/proxy-app/main.go`):
 
-### Step 1: Data Preparation
 ```
-select_traces → apply_padding → extract_padded_features → split_traces
-```
-
-### Step 2: Classifier Evaluation
-```
-For each (strategy, overhead, repetition):
-    Load padded features
-    Load train/test split
-    Train DFNet classifier
-    Generate predictions
-    → single_classifier_result
-```
-
-### Step 3: Aggregation & Analysis
-```
-Aggregate predictions across repetitions
-    → classifier_results
-    
-Generate analysis plots:
-    → padding_pr_curve (PR curves per strategy)
-    → overhead_analysis (Overhead vs accuracy trade-off)
-    → defense_effectiveness_report (Summary report)
+WTFPAD_ENABLED=1
+WTFPAD_HISTOGRAM=5,10,15,25        # inter-packet delay bins (ms)
+WTFPAD_RANDOMIZED=1                 # random sampling + jitter
+WTFPAD_OVERHEAD=1.2                 # ratio cap (when used)
+WTFPAD_MAX_PADDING_BYTES=588000     # absolute byte cap (bounded regime)
+WTFPAD_INITIAL_BURST=8              # post-handshake burst packets
+WTFPAD_BURST_ON_IDLE=4              # burst packets on idle timeout
 ```
 
 ## Running the Workflow
 
-### Full execution:
+### Full Snakemake pipeline (simulated strategies):
+
 ```bash
 cd workflows/adaptive-padding-mechanism
-snakemake --cores 8 --use-conda
+snakemake --cores 8
 ```
 
-### Dry run:
+### Dry run to check the DAG:
+
 ```bash
 snakemake -n
 ```
 
-### Specific rule:
+### Specific target:
+
 ```bash
 snakemake padding_pr_curve
 ```
 
-## Output Interpretation
+### Phase 1 DFNet evaluation (unbounded):
 
-### Accuracy vs Overhead Trade-off
-- **Baseline (0% overhead)**: Original WF attack success rate
-- **Higher overhead**: More padding → lower attack accuracy
-- **Optimal overhead**: Minimum padding for acceptable privacy
+```bash
+cd workflows/adaptive-padding-mechanism
+source venv/bin/activate
+python3 evaluate_phase1.py --traces-dir ../fetch-any-quic/results/traces/saved
+```
 
-### Strategy Comparison
-- **Constant**: Predictable but uniform overhead
-- **Adaptive**: Better privacy-performance trade-off
-- **Burst**: Effective against burst-pattern analysis
+### Phase 1 DFNet evaluation (bounded 120%):
 
-## Key Findings Template
+```bash
+python3 simulate_bounded_overhead.py \
+    --traces-dir ../fetch-any-quic/results/traces/saved \
+    --defended-prefix v8-improved120-run \
+    --undefended-prefix undefended-run \
+    --target-overhead 1.2 \
+    --out-dir ../fetch-any-quic/results/traces/saved \
+    --out-prefix v8-simulated120-run
 
-The analysis determines:
-1. **Minimum overhead required** for 50% attack accuracy reduction
-2. **Padding cost** (network overhead) per privacy unit
-3. **Strategy ranking** by defense effectiveness
-4. **Robustness** of each strategy against different classifiers
+python3 evaluate_phase1_simulated120.py \
+    --traces-dir ../fetch-any-quic/results/traces/saved
+```
 
-## Integration with Other Workflows
+## Four-Scenario Evaluation
 
-- **Input**: Traces from `fetch-any-quic/results/traces/monitored-traces.hdf`
-- **Shared**: Uses `common/scripts/evaluate-classifier` and `common/scripts/extract-features`
-- **Comparison**: Results comparable with `removing-control-packets/` defense analysis
+Every live defence (bounded and unbounded) is evaluated in the same four
+scenarios:
 
-## References
+| # | Train | Test | Question answered |
+|---|---|---|---|
+| 1 | Undefended | Undefended | What is the attack baseline? |
+| 2 | Defended | Defended | How effective is the defence when the attacker trains on it? |
+| 3 | Undefended | Defended | Can a naive attacker classify defended traffic? |
+| 4 | Defended | Undefended | Do defence-learned features generalise to clean traffic? |
 
-This workflow evaluates defenses against:
-- DeepFingerprinting (DFNet) attacks
-- Website fingerprinting in QUIC
-- Adaptive padding mechanisms for privacy
+All use 5-fold stratified cross-validation with a global seed of 79.
 
-## Contact
+## Output
 
-For questions or modifications, refer to the main project README.
+Results are written under `results/`:
+
+- `results/phase1/phase1-results.json` — per-fold metrics for unbounded
+- `results/phase1-simulated120/phase1-results.json` — per-fold metrics for bounded 120%
+- `results/phase1/figures/` — PR-curve, bar-chart, and box-plot PDFs
+- `results/plots/padding-vs-accuracy-pr.pgf` — comparison PR curve
+- `results/plots/padding-overhead-analysis.pgf` — overhead–accuracy curve
+
+## Integration
+
+- **Input:** HDF5 traces from `../fetch-any-quic/results/traces/saved/`
+- **Shared utilities:** `../common/scripts/evaluate-classifier`
+- **Cross-workflow comparisons:** results are directly comparable with
+  `../removing-control-packets/`
+
+## See Also
+
+- Repository-level [`../../README.md`](../../README.md) — project overview.
+- [`../../docs/`](../../docs/) — analysis reports, bug investigations, evaluation plans.
+- [`../../CHANGES_SUMMARY.md`](../../CHANGES_SUMMARY.md) — all changes vs. upstream PETS 2021.

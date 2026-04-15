@@ -2,6 +2,7 @@ package main
 
 import (
 	"bufio"
+	"context"
 	"crypto/ecdsa"
 	"crypto/elliptic"
 	"crypto/rand"
@@ -14,6 +15,8 @@ import (
 	"math/big"
 	"net"
 	"net/http"
+	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -29,7 +32,7 @@ import (
 var (
 	caKey     *ecdsa.PrivateKey
 	caCert    *x509.Certificate
-	certCache sync.Map // hostname → *tls.Certificate
+	certCache sync.Map // hostname -> *tls.Certificate
 )
 
 func initCA() error {
@@ -66,9 +69,6 @@ func initCA() error {
 	return nil
 }
 
-// certForHost returns a TLS certificate for the given hostname, generating
-// and caching one on the fly if necessary.  Chrome accepts it because of
-// the --ignore-certificate-errors flag.
 func certForHost(hostname string) (*tls.Certificate, error) {
 	if cached, ok := certCache.Load(hostname); ok {
 		return cached.(*tls.Certificate), nil
@@ -107,17 +107,10 @@ func certForHost(hostname string) (*tls.Certificate, error) {
 }
 
 // ---------------------------------------------------------------------------
-// MITM CONNECT handler
-//
-// Flow:
-//   1. Hijack the raw TCP connection from Go's HTTP server.
-//   2. Send "200 Connection Established" so Chrome thinks the tunnel is open.
-//   3. Generate a TLS cert for the target host and wrap the connection in TLS
-//      (Chrome accepts it because of --ignore-certificate-errors).
-//   4. Read plain HTTP/1.1 requests from Chrome through the TLS tunnel.
-//   5. Forward each request via HTTP/3 (QUIC + WTF-PAD) to the origin.
-//   6. Write the HTTP/3 response back through the TLS tunnel as HTTP/1.1.
+// MITM CONNECT handler with timeout and error resilience
 // ---------------------------------------------------------------------------
+
+const requestTimeout = 20 * time.Second
 
 func handleConnect(w http.ResponseWriter, r *http.Request, h3 *http3.Transport) {
 	targetHost := r.Host
@@ -130,7 +123,7 @@ func handleConnect(w http.ResponseWriter, r *http.Request, h3 *http3.Transport) 
 		hostname = h
 	}
 
-	log.Printf("[CONNECT] Target: %s (hostname=%s)", targetHost, hostname)
+	log.Printf("[CONNECT] Target: %s", targetHost)
 
 	// 1. Hijack the raw TCP connection
 	hijacker, ok := w.(http.Hijacker)
@@ -160,8 +153,7 @@ func handleConnect(w http.ResponseWriter, r *http.Request, h3 *http3.Transport) 
 
 	tlsConn := tls.Server(clientConn, &tls.Config{
 		Certificates: []tls.Certificate{*cert},
-		// Force HTTP/1.1 so we can use http.ReadRequest
-		NextProtos: []string{"http/1.1"},
+		NextProtos:   []string{"http/1.1"},
 	})
 	defer tlsConn.Close()
 
@@ -169,7 +161,6 @@ func handleConnect(w http.ResponseWriter, r *http.Request, h3 *http3.Transport) 
 		log.Printf("[CONNECT] TLS handshake failed for %s: %v", hostname, err)
 		return
 	}
-	log.Printf("[CONNECT] TLS established with Chrome for %s", hostname)
 
 	// 4. Read HTTP/1.1 requests and forward via QUIC
 	reader := bufio.NewReader(tlsConn)
@@ -177,7 +168,7 @@ func handleConnect(w http.ResponseWriter, r *http.Request, h3 *http3.Transport) 
 		req, err := http.ReadRequest(reader)
 		if err != nil {
 			if err != io.EOF {
-				log.Printf("[CONNECT] Read request error (%s): %v", hostname, err)
+				log.Printf("[CONNECT] Read error (%s): %v", hostname, err)
 			}
 			return
 		}
@@ -190,26 +181,36 @@ func handleConnect(w http.ResponseWriter, r *http.Request, h3 *http3.Transport) 
 		req.RequestURI = ""
 		req.Header.Del("Proxy-Connection")
 
-		log.Printf("[CONNECT] Forwarding via QUIC: %s %s", req.Method, req.URL)
+		// Add timeout context to prevent hanging on unresponsive QUIC endpoints
+		ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
+		req = req.WithContext(ctx)
 
 		// 5. Forward via HTTP/3 (QUIC with WTF-PAD)
 		resp, err := h3.RoundTrip(req)
 		if err != nil {
+			cancel()
 			log.Printf("[CONNECT] QUIC error for %s: %v", req.URL, err)
-			// Send 502 back through the TLS tunnel
-			errMsg := fmt.Sprintf("HTTP/1.1 502 Bad Gateway\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+			// Send 502 but DON'T close the tunnel - continue serving more requests
+			errBody := []byte("502 Bad Gateway")
+			errMsg := fmt.Sprintf("HTTP/1.1 502 Bad Gateway\r\nContent-Length: %d\r\nContent-Type: text/plain\r\n\r\n%s", len(errBody), errBody)
 			tlsConn.Write([]byte(errMsg))
-			return
+			continue // Keep the tunnel alive for other requests
 		}
 
-		// 6. Write the response back to Chrome
+		// 6. Write the response back to Chrome as HTTP/1.1
+		resp.Proto = "HTTP/1.1"
+		resp.ProtoMajor = 1
+		resp.ProtoMinor = 1
+
 		if err := resp.Write(tlsConn); err != nil {
 			resp.Body.Close()
-			log.Printf("[CONNECT] Response write error: %v", err)
+			cancel()
+			log.Printf("[CONNECT] Write error: %v", err)
 			return
 		}
 		resp.Body.Close()
-		log.Printf("[CONNECT] Response %d for %s", resp.StatusCode, req.URL)
+		cancel()
+		log.Printf("[CONNECT] %d %s", resp.StatusCode, req.URL)
 	}
 }
 
@@ -217,39 +218,80 @@ func handleConnect(w http.ResponseWriter, r *http.Request, h3 *http3.Transport) 
 // Main
 // ---------------------------------------------------------------------------
 
+func envFloat(key string, fallback float64) float64 {
+	if v := os.Getenv(key); v != "" {
+		if f, err := strconv.ParseFloat(v, 64); err == nil {
+			return f
+		}
+	}
+	return fallback
+}
+
+func buildQUICConfig() *quic.Config {
+	enabled := os.Getenv("WTFPAD_ENABLED") != "0"
+	overhead := envFloat("WTFPAD_OVERHEAD", 0.1)
+	randomized := os.Getenv("WTFPAD_RANDOMIZED") == "1"
+
+	histogram := []time.Duration{
+		10 * time.Millisecond, 25 * time.Millisecond,
+		50 * time.Millisecond, 100 * time.Millisecond,
+	}
+	if h := os.Getenv("WTFPAD_HISTOGRAM"); h != "" {
+		histogram = nil
+		for _, s := range strings.Split(h, ",") {
+			s = strings.TrimSpace(s)
+			if ms, err := strconv.Atoi(s); err == nil {
+				histogram = append(histogram, time.Duration(ms)*time.Millisecond)
+			}
+		}
+	}
+
+	return &quic.Config{
+		EnableWTFPad:      enabled,
+		WTFPadHistogram:   histogram,
+		WTFPadMaxOverhead: overhead,
+		WTFPadRandomized:  randomized,
+	}
+}
+
 func main() {
 	log.SetFlags(log.LstdFlags | log.Lmicroseconds)
 	log.Println("Initializing WTF-PAD QUIC Proxy (MITM Mode)...")
 
-	// Initialise the in-memory CA for MITM certificate generation
 	if err := initCA(); err != nil {
 		log.Fatalf("CA init failed: %v", err)
 	}
 
-	// HTTP/3 transport with WTF-PAD enabled (via custom quic-go fork)
+	// Build QUIC config from environment variables
+	qcfg := buildQUICConfig()
+	log.Printf("[Proxy] WTF-PAD config: enabled=%v overhead=%.0f%% randomized=%v histogram=%v",
+		qcfg.EnableWTFPad, qcfg.WTFPadMaxOverhead*100, qcfg.WTFPadRandomized, qcfg.WTFPadHistogram)
+
+	// Periodically log WTF-PAD stats for debugging
+	go func() {
+		for {
+			time.Sleep(10 * time.Second)
+			log.Printf("[WTF-PAD STATS] calls=%d sent=%d nilBuf=%d noHS=%d err=%d lastErr=%q",
+				quic.WtfPadCallCount(), quic.WtfPadSendCount(), quic.WtfPadNilBufCount(), quic.WtfPadNoHandshake(), quic.WtfPadErrCount(), quic.WtfPadLastErr())
+		}
+	}()
+
+	// HTTP/3 transport with WTF-PAD enabled
 	h3 := &http3.Transport{
 		TLSClientConfig: &tls.Config{
 			InsecureSkipVerify: true,
 		},
-		QUICConfig: &quic.Config{
-			EnableWTFPad:      true,
-			WTFPadHistogram:   []time.Duration{10 * time.Millisecond, 25 * time.Millisecond, 50 * time.Millisecond, 100 * time.Millisecond},
-			WTFPadMaxOverhead: 0.1,
-		},
+		QUICConfig: qcfg,
 	}
 	defer h3.Close()
 
-	// Proxy handler
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		log.Printf("[Proxy] %s %s from %s", r.Method, r.URL.String(), r.RemoteAddr)
-
-		// HTTPS requests come as CONNECT — hand off to the MITM handler
 		if r.Method == http.MethodConnect {
 			handleConnect(w, r, h3)
 			return
 		}
 
-		// Plain HTTP proxy request — forward directly via QUIC
+		// Plain HTTP proxy request
 		r.URL.Scheme = "https"
 		if r.URL.Host == "" {
 			r.URL.Host = r.Host
@@ -258,7 +300,9 @@ func main() {
 		r.Header.Del("Proxy-Connection")
 		r.Header.Del("Connection")
 
-		log.Printf("[Proxy] Forwarding to QUIC: %s", r.URL.String())
+		ctx, cancel := context.WithTimeout(context.Background(), requestTimeout)
+		defer cancel()
+		r = r.WithContext(ctx)
 
 		resp, err := h3.RoundTrip(r)
 		if err != nil {
@@ -273,11 +317,8 @@ func main() {
 		}
 		w.WriteHeader(resp.StatusCode)
 		io.Copy(w, resp.Body)
-		log.Printf("[Proxy] Response %d for %s", resp.StatusCode, r.URL.String())
 	})
 
-	// Listen on all interfaces — no read/write timeouts because CONNECT
-	// tunnels are long-lived.
 	addr := ":1337"
 	log.Printf("Proxy listening on %s", addr)
 

@@ -1,151 +1,236 @@
-# Website Fingerprinting in the Age of QUIC
+# Adaptive Padding Defences for Website Fingerprinting on QUIC
 
-This repository contains the code for the paper "Website Fingerprinting in the Age of QUIC" (PETS 2021).
+This repository contains the code, workflows, and analysis for an undergraduate
+dissertation that extends the PETS 2021 work of Smith et al.,
+*["Website Fingerprinting in the Age of QUIC"](#upstream-credits)*, with a
+**live transport-layer WTF-PAD defence** implemented in a custom `quic-go`
+fork and evaluated against the DeepFingerprinting (DFNet) classifier.
 
-The code is divided into "workflows" with each workflow responsible for one or a few related experiments.
-Each workflow contains the scripts for collecting and processing data, performing machine learning classification, and generating plots for the paper.
+To the best of our knowledge, this is the **first implementation and
+evaluation of a live WTF-PAD defence at the QUIC transport layer** against a
+deep-learning website fingerprinting attack.
 
-## Data Availability Statements
+---
 
-The data used to support this paper are provided in two sets:
+## Key Results
 
-- [**quic-wf-core.tgz (831 MB)**](https://doi.org/10.3929/ethz-b-000456101):
-  - The domains used for scanning and the scan results in CSV format with headers.
-  - The open-world-dataset in HDF5 format with class, protocol, and VPN location labels; arrays of sizes and timestamps; and packets below 175 bytes removed.  
-- [**quic-wf-raw.tar (28 GB)**](https://doi.org/10.3929/ethz-b-000456101):
-  - The raw fetch QUIC and TCP traces and their associated metadata.
-  - Each file is a JSON stream of objects with the following, possible null-valued, keys:
-    - *url, final_url*: requested and final redirected URLs
-    - *status*: HTTP status code of the fetch
-    - *protocol*: protocol used to request the main page, "quic" or "tcp"
-    - *packets*: base64 encoded PCAP for the request
-    - *http_trace*: Chromium DevTools performance log ([reference](https://chromedevtools.github.io/devtools-protocol/tot/Network/))
+DFNet 5-fold stratified cross-validation on 44 monitored QUIC websites (3,160
+undefended + 4,419 defended traces):
 
-> **Note:** A QUIC trace in the dataset refers to a trace of a Wireguard tunnel containing a mixture of QUIC and TCP packets associated with requesting the web-page over a QUIC connection. This means that at the least the initial connection to the web-server is over QUIC.
+| Configuration | Overhead | DFNet Accuracy | Reduction | $p$-value |
+|---|:-:|:-:|:-:|:-:|
+| **Undefended baseline** | 0% | **97.8% ± 0.2%** | — | — |
+| **Bounded WTF-PAD** | ~120% | **91.9% ± 1.8%** | −6.0 pp | 0.003 ** |
+| **Unbounded WTF-PAD** (upper bound) | ~4,000–10,000% | **63.6% ± 17.4%** | −34.2 pp | 0.0043 ** |
+| Simulated 10% post-processing (constant / adaptive / burst) | 10% | ≥97.9% | <0.5 pp | n.s. |
 
-## Computational Requirements
+**Cross-condition:** a DFNet model trained on undefended traffic achieves
+2.7% (unbounded) / ~5% (bounded) on defended traces — indistinguishable
+from random chance for 44 classes. The live defence fundamentally transforms
+the feature distribution, not just adds noise.
 
-### Software Requirements
+See [`docs/phase1-evaluation-results-final.md`](docs/phase1-evaluation-results-final.md)
+for the full per-fold breakdown and
+[`docs/defense-configuration-comparison.md`](docs/defense-configuration-comparison.md)
+for the configuration matrix.
 
-- Bash
-- Git and Git-LFS 2.17
-- Python 3.7
-  - Dependencies listed in `requirements.txt`
-  - The [**wf-tools**](https://github.com/jpcsmith/wf-tools) library
-- Optional:
-  - Docker 19.03.12
-  - Wireguard v1.0.20200513
-  - docker-machine v0.16.2
+---
 
-### Memory and Runtime Requirements
+## Repository Structure
 
-The code was last run on a computing cluster with each experiment running on 2&ndash;4 cores (each 2.4 GHz), 6 GB main memory per core.
-Machine learning training and testing used an additional 0&ndash;2 GPUs based on the classifier.
-These jobs were run in parallel to reduce runtime, with each train-test split requiring 1&ndash;3 hours.
-
-**Note:** The current `requirements.txt` specifies tensorflow-cpu. If you have access to a GPU then install tensorflow-gpu instead.
-
-## Getting Started
-
-A virutal box image with code and data already downloaded is currently available at this [**link**](https://polybox.ethz.ch/index.php/s/YGYX4qNu9hxUpvn) for quick access.
-
-The instructions below describe how setup and run the workflow from scratch.
-
-#### 1. Clone the repository and change to the directory.
-
-```bash
-# Clone the repository
-git clone https://github.com/jpcsmith/wf-in-the-age-of-quic.git
-# Change to the code directory
-cd wf-in-the-age-of-quic/
-# Download the git LFS files
-git lfs pull
+```
+wf-in-the-age-of-quic/
+├── README.md                              <- this file
+├── CHANGES_SUMMARY.md                     <- summary of all changes vs. upstream
+├── docs/                                  <- analysis reports & bug investigations
+│   ├── phase1-evaluation-results-final.md
+│   ├── defense-configuration-comparison.md
+│   ├── wtfpad-cap-violation-bug-report.md
+│   └── ...
+├── configs/                               <- matplotlib / style configs
+├── requirements.txt
+└── workflows/
+    ├── adaptive-padding-mechanism/        <- NEW: defence evaluation pipeline
+    │   ├── Snakefile
+    │   ├── evaluate_phase1.py
+    │   ├── evaluate_phase1_simulated120.py
+    │   ├── simulate_bounded_overhead.py
+    │   ├── overhead_analysis.py
+    │   └── README.md
+    ├── fetch-any-quic/                    <- MODIFIED: trace collection
+    │   └── docker/client/
+    │       ├── proxy-app/main.go           <- env-var-driven WTF-PAD config
+    │       └── quic-go-custom/             <- custom scheduler (server-side)
+    ├── identify-quic-sites/               <- domain scanning (upstream + fixes)
+    ├── removing-control-packets/          <- upstream
+    ├── generalisability-analysis/         <- upstream
+    ├── single-and-mixed-analyses/         <- upstream
+    ├── distinguish-protocol/              <- upstream
+    └── common/                            <- shared classifiers & utilities
 ```
 
-#### 2. Create and activate a virtual environment
+---
+
+## The Thesis Contribution
+
+### 1. Live WTF-PAD at the QUIC Transport Layer
+
+A histogram-driven adaptive padding scheduler runs inside a custom
+`quic-go` fork (on the server at
+`workflows/fetch-any-quic/docker/client/quic-go-custom/connection.go`). Two
+operating regimes share the same scheduler:
+
+- **Unbounded** — histogram-driven padding, post-handshake initial burst, and
+  burst-on-idle injection all fire without any cap. Establishes the privacy
+  upper bound at the cost of extreme overhead.
+- **Bounded (120% cap)** — the same scheduler with byte-accurate cap
+  enforcement: on every prospective dummy emission, the scheduler compares
+  cumulative padding bytes against a configured ceiling relative to real
+  payload bytes and suppresses the dummy if the cap would be exceeded.
+
+Both regimes are driven by `WTFPAD_*` environment variables read by the proxy
+at startup (see [`workflows/fetch-any-quic/docker/client/proxy-app/main.go`](workflows/fetch-any-quic/docker/client/proxy-app/main.go)).
+
+### 2. Four-Scenario DFNet Evaluation
+
+The `adaptive-padding-mechanism` workflow runs each defence in four scenarios:
+
+| # | Train On | Test On | Measures |
+|---|---|---|---|
+| 1 | Undefended | Undefended | Attack baseline |
+| 2 | Defended | Defended | Defence effectiveness (attacker knows the defence) |
+| 3 | Undefended | Defended | Naive attacker (no knowledge of defence) |
+| 4 | Defended | Undefended | Cross-condition generalisation |
+
+All using 5-fold stratified CV, deterministic seeding, and paired $t$-tests
+against the baseline for statistical significance.
+
+### 3. Simulated Post-Processing Comparisons
+
+Three simulated padding strategies (constant, adaptive, burst) are applied as
+post-processing to the undefended traces at 10% overhead, providing baselines
+that isolate the effect of each padding dimension (sizes / dummies / burst
+regions) without the confounding effect of real timing modification.
+
+---
+
+## Defence Configurations Evaluated
+
+| Config | Proxy binary | Overhead | Histogram | Scheduling | Cap | Notes |
+|---|---|:-:|---|---|:-:|---|
+| **Undefended** | `quic-proxy-nopad` | 0% | — | — | — | Baseline |
+| Simulated 10% (constant / adaptive / burst) | n/a | 10% | — | — | — | Post-processing on undefended traces |
+| **Unbounded WTF-PAD** | `quic-proxy-v8-fix3` | ~4,000–10,000% | `[5,10,15,25] ms` | Randomised + jitter | None | Privacy upper bound |
+| **Bounded WTF-PAD (120%)** | `quic-proxy-v12-abscap` (live) / subsampled | ~120% | `[5,10,15,25] ms` | Randomised + jitter | Byte-accurate | Deployable point |
+
+Full details in [`docs/defense-configuration-comparison.md`](docs/defense-configuration-comparison.md).
+
+---
+
+## How to Reproduce
+
+### Prerequisites
+
+- Bash, Python 3.7+, Snakemake ≥ 6.0
+- Docker ≥ 20, WireGuard (kernel module)
+- Go 1.23 (for rebuilding the custom `quic-go` fork + proxy)
+- PyTorch (CPU is fine for DFNet on the 44-class dataset)
+
+See [`requirements.txt`](requirements.txt) for Python dependencies.
+
+### Running the Adaptive Padding Evaluation
 
 ```bash
-python3 -m venv env
-source env/bin/activate
+cd workflows/adaptive-padding-mechanism
+snakemake --cores 4
 ```
 
-#### 3. Install the Python requirements
-```bash
-# Ensure that pip is the latest version
-python3 -m pip install --upgrade pip
+See the workflow's [`README.md`](workflows/adaptive-padding-mechanism/README.md)
+for detailed invocation, script descriptions, and output locations.
 
-# Install the requirements using pip
-python3 -m pip install --no-cache-dir -r requirements.txt
-```
+### Collecting New Traces
 
-If the installation fails, ensure that the Python development libraries are installed and retry the above.
-On Ubuntu 18.04, this would be the `python3.7-dev` and `python3-venv` packages.
+The WTF-PAD-enabled traces are collected through Docker containers driving
+a Selenium-automated Chromium, tunnelled via WireGuard to a gateway in
+Singapore. Collection scripts under `workflows/fetch-any-quic/collect-*.sh`
+automate multi-run capture on the server. See
+[`docs/defense-configuration-comparison.md`](docs/defense-configuration-comparison.md)
+for the `WTFPAD_*` environment variables the proxy recognises.
 
-#### 4. (Optional) Download and extract the data
+---
 
-```bash
-wget https://polybox.ethz.ch/index.php/s/u10mAN6NCcDP39U/download -O quic-wf-core.tgz
-tar -xzvf quic-wf-core.tgz
-```
+## Server Infrastructure
 
-#### 5. (Optional) Install Docker and Wireguard
-If planning to run trace-collection, i.e. from the [Fetch QUIC Traces] workflow, install docker (19.03.12) and Wireguard (v1.0.20200513).
+Experiments were run on `cloudnet-s09` (Debian x86_64) with the following
+layout:
 
-#### 6. Run the desired workflow
-Change to the desired workflow's directory and follow the instructions for running the workflow.
+- **Code:** `~/wf-in-the-age-of-quic/` (this repo, synced)
+- **Traces:** `~/wf-in-the-age-of-quic/workflows/fetch-any-quic/results/traces/saved/`
+- **Results:** `~/wf-in-the-age-of-quic/workflows/adaptive-padding-mechanism/results/`
+- **Gateway:** WireGuard tunnel to `152.42.247.71` (DigitalOcean, Singapore)
 
-## Mapping of Paper Sections to Workflows
-The workflows responsible for the various sections of the paper are mapped below.
+---
 
-| Paper Section | Workflows | Directories |
-|-------------------------------|----------|-----------|
-| 4. Combined QUIC-TCP Dataset  | Identify QUIC Sites<br>Fetch QUIC Traces | [**workflows/identify-quic-sites**](workflows/identify-quic-sites)<br>[**workflows/fetch-any-quic**](workflows/fetch-any-quic) |
-| 6. From TCP to QUIC           | Generalisability Analysis<br>Single and Mixed Analyses | [**workflows/generalisability-analysis**](workflows/generalisability-analysis)<br>[**workflows/single-and-mixed-analyses**](workflows/single-and-mixed-analyses) |
-| 7. Joint Classification of QUIC and TCP | Single and Mixed Analyses<br>Distinguish Protocol | [**workflows/single-and-mixed-analyses**](workflows/single-and-mixed-analyses)<br>[**workflows/distinguish-protocol**](workflows/distinguish-protocol) |
-| 8. Remove Control Packets | Removing Control Packets | [**workflows/removing-control-packets**](workflows/removing-control-packets) |
+## Technology Stack
 
+| Component | Technology |
+|---|---|
+| Workflow orchestration | Snakemake ≥ 6.0 |
+| Classifier | DFNet (PyTorch, 1D-CNN, 5M params) |
+| Trace storage | HDF5 (h5py) |
+| QUIC transport | `quic-go` v0.42.0 (custom fork with WTF-PAD) |
+| Browser automation | Chromium 83 + Selenium WebDriver |
+| Container runtime | Docker ≥ 20 |
+| VPN | WireGuard (kernel) |
+| Numerical | NumPy, scikit-learn |
+| Visualisation | Matplotlib |
 
-## List of Tables and Programs
-
-The following table lists the programs and files responsible for the various tables and figures found in the paper.
-Notebooks are located in the `notebooks/` directory and outputs in the `results/plots` directory **relative to the associated workflow**.
-
-| Figure/Table   | Workflow                    | Notebook                                 | Output file                            |
-|----------------|-----------------------------|------------------------------------------|----------------------------------------|
-| Table 2        | [Generalisability Analysis] | [**confusion-matrix.ipynb**]             | `confusion-matrix.tex`                 |
-| Figure 2       | [Generalisability Analysis] | [**result-analysis.ipynb**]              | `score-vs-quic-presence.pgf`           |
-| Figure 3       | [Single and Mixed Analyses] | [**feature-analysis.ipynb**]             | `feature-rank-comparison.pgf`          |
-| Figure 4       | [Single and Mixed Analyses] | [**determine-num-quic-features.ipynb**]  | `quic-feature-scores.pgf`              |
-| Figure 5       | [Distinguish Protocol]      | [**split-classify.ipynb**]               | `split-classify.pgf`                   |
-| Figure 6       | [Distinguish Protocol]      | [**distinguisher-performance.ipynb**]    | `distinguisher-performance.pgf`        |
-| Figure 7       | [Distinguish Protocol]      | [**distinguisher-performance.ipynb**]    | `distinguisher-importance.pgf`         |
-| Figure 8       | [Removing Control Packets]  | [**min-size-analysis.ipynb**]            | `packet-size-ecdf.pgf`                 |
-| Table 3        | [Removing Control Packets]  | [**min-size-analysis.ipynb**]            | embedded in notebook                   |
-| Figure 9       | [Fetch QUIC Traces]         | [**resource-distribution.ipynb**]        | `quic-resource-dist.pgf`               |
-| Figure 10      | [Generalisability Analysis] | [**vary-deploy.ipynb**]                  | `vary-deployment.pgf`                  |
-| Figure 11a     | [Generalisability Analysis] | [**result-analysis-curve.ipynb**]        | `quic-presence-prcurve.pgf`            |
-| Figure 11b     | [Distinguish Protocol]      | [**split-classify.ipynb**]               | `split-classify-prcurve.pgf`           |
-| Figure 11c     | [Removing Control Packets]  | [**min-size-analysis-curve.ipynb**]      | `score-vs-min-packet-size-prcurve.pgf` |
-
-
-[Generalisability Analysis]: ./workflows/generalisability-analysis
-[Single and Mixed Analyses]: ./workflow/single-and-mixed-analyses
-[Distinguish Protocol]: ./workflows/distinguish-protocol
-[Removing Control Packets]: ./workflows/removing-control-packets
-[Fetch QUIC Traces]: ./workflows/fetch-any-quic
-
-[**confusion-matrix.ipynb**]: workflows/generalisability-analysis/notebooks/confusion-matrix.ipynb
-[**result-analysis.ipynb**]: workflows/generalisability-analysis/notebooks/result-analysis.ipynb
-[**feature-analysis.ipynb**]: workflows/single-and-mixed-analyses/notebooks/feature-analysis.ipynb
-[**determine-num-quic-features.ipynb**]: workflows/single-and-mixed-analyses/notebooks/determine-num-quic-features.ipynb
-[**split-classify.ipynb**]: workflows/distinguish-protocol/notebooks/split-classify.ipynb
-[**distinguisher-performance.ipynb**]: workflows/distinguish-protocol/notebooks/distinguisher-performance.ipynb
-[**min-size-analysis.ipynb**]: workflows/removing-control-packets/notebooks/min-size-analysis.ipynb
-[**resource-distribution.ipynb**]: workflows/fetch-any-quic/notebooks/resource-distribution.ipynb
-[**vary-deploy.ipynb**]: workflows/generalisability-analysis/notebooks/vary-deploy.ipynb
-[**result-analysis-curve.ipynb**]: workflows/generalisability-analysis/notebooks/result-analysis-curve.ipynb
-[**min-size-analysis-curve.ipynb**]: workflows/removing-control-packets/notebooks/min-size-analysis-curve.ipynb
+---
 
 ## Licence
 
-The code and associated data is released under an MIT licence as found in the [LICENCE](./LICENCE) file.
+The code and associated data are released under an MIT licence; see
+[`LICENCE`](LICENCE).
+
+---
+
+## Upstream Credits
+
+This repository is a fork of the code accompanying:
+
+> J. P. Smith, P. Mittal, and A. Perrig.
+> **Website Fingerprinting in the Age of QUIC.**
+> *Proceedings on Privacy Enhancing Technologies* 2021(2), pp. 48–69.
+
+The original README, data availability statements, paper-to-workflow mapping,
+and reproducibility instructions for the upstream PETS 2021 results are
+preserved as an appendix below.
+
+<details>
+<summary><strong>Click to expand: Upstream PETS 2021 README</strong></summary>
+
+### Data Availability (Upstream)
+
+- [**quic-wf-core.tgz (831 MB)**](https://doi.org/10.3929/ethz-b-000456101):
+  - Domains used for scanning and scan results (CSV with headers).
+  - Open-world dataset (HDF5) with class/protocol/VPN-location labels, signed
+    size arrays and timestamps, packets below 175 bytes removed.
+- [**quic-wf-raw.tar (28 GB)**](https://doi.org/10.3929/ethz-b-000456101):
+  - Raw fetch QUIC and TCP traces plus metadata (JSON stream of objects:
+    `url, final_url, status, protocol, packets, http_trace`).
+
+> A QUIC trace refers to a WireGuard tunnel trace containing a mixture of
+> QUIC and TCP packets for a web page requested over QUIC.
+
+### Mapping of Paper Sections to Workflows (Upstream)
+
+| Paper Section | Workflows |
+|---|---|
+| 4. Combined QUIC-TCP Dataset | `identify-quic-sites` / `fetch-any-quic` |
+| 6. From TCP to QUIC | `generalisability-analysis` / `single-and-mixed-analyses` |
+| 7. Joint Classification of QUIC and TCP | `single-and-mixed-analyses` / `distinguish-protocol` |
+| 8. Remove Control Packets | `removing-control-packets` |
+
+See the `notebooks/` directory inside each workflow for figure/table generators.
+
+</details>
