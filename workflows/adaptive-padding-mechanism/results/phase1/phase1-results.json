@@ -1,0 +1,110 @@
+{
+  "timestamp": "2026-04-05T11:26:25.602106",
+  "n_classes": 44,
+  "common_urls": [
+    "https://99exch.com",
+    "https://9gag.com",
+    "https://about.google",
+    "https://archiveofourown.org",
+    "https://bampt2.com",
+    "https://bit.ly",
+    "https://brave.com",
+    "https://churchcenter.com",
+    "https://claude.com",
+    "https://curl.se",
+    "https://darkero.com",
+    "https://discord.com",
+    "https://ex.co",
+    "https://guard.io",
+    "https://gulfnews.com",
+    "https://gyazo.com",
+    "https://hypixel.net",
+    "https://ip.sb",
+    "https://iterable.com",
+    "https://jsfiddle.net",
+    "https://linkmake.in",
+    "https://lolpol.com",
+    "https://naga-50.xyz",
+    "https://nungxthai.me",
+    "https://omny.fm",
+    "https://onlar.az",
+    "https://ourworldindata.org",
+    "https://platinmods.com",
+    "https://preply.com",
+    "https://quasarzone.com",
+    "https://radiotrek.rv.ua",
+    "https://roadsteam.net",
+    "https://sangtacviet.app",
+    "https://sattamatkajico.com",
+    "https://sgxnifty.org",
+    "https://shopee.com.br",
+    "https://sinch.com",
+    "https://speedostream1.com",
+    "https://statcounter.com",
+    "https://stayfreeapps.com",
+    "https://trustarc.com",
+    "https://twword.com",
+    "https://whatismyipaddress.com",
+    "https://workupjob.com"
+  ],
+  "results": {
+    "Undefended": {
+      "accuracy": 0.978481012658228,
+      "accuracy_std": 0.002146306956685223,
+      "f1": 0.9780711508060296,
+      "fold_accuracies": [
+        0.9778481012658228,
+        0.9762658227848101,
+        0.9762658227848101,
+        0.9810126582278481,
+        0.9810126582278481
+      ],
+      "n_traces": 3160,
+      "reduction_pct": 0.0,
+      "p_value": 1.0
+    },
+    "V8 Improved 120%": {
+      "accuracy": 0.7524251508155209,
+      "accuracy_std": 0.10686642904602209,
+      "f1": 0.6571378786501613,
+      "fold_accuracies": [
+        0.8836206896551724,
+        0.6400862068965517,
+        0.6120689655172413,
+        0.8034557235421166,
+        0.8228941684665226
+      ],
+      "n_traces": 2318,
+      "reduction_pct": 23.102733616525043,
+      "p_value": 0.002877255298051877
+    },
+    "Train Undefended -> Test V8 Improved": {
+      "accuracy": 0.026919758412424506,
+      "accuracy_std": 0.0021759310117201885,
+      "f1": 0.0035782091939960126,
+      "fold_accuracies": [
+        0.02459016393442623,
+        0.02545297670405522,
+        0.029335634167385678,
+        0.02545297670405522,
+        0.029767040552200173
+      ],
+      "reduction_pct": 97.24882158527615,
+      "p_value": 4.9554467158289564e-20
+    },
+    "Train V8 Improved -> Test Undefended": {
+      "accuracy": 0.07550632911392405,
+      "accuracy_std": 0.0203740459044094,
+      "f1": 0.02737460118575073,
+      "fold_accuracies": [
+        0.06265822784810127,
+        0.11613924050632911,
+        0.06740506329113924,
+        0.06550632911392405,
+        0.06582278481012659
+      ],
+      "reduction_pct": 92.28331177231566,
+      "p_value": 3.060238375363827e-13
+    }
+  }
+}

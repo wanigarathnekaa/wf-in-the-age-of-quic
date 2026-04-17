@@ -1,0 +1,47 @@
+{
+  "timestamp": "2026-03-03T10:45:02.504207",
+  "type": "dfnet_defended_wtfpad",
+  "config": {
+    "n_classes": 47,
+    "traces_per_class": 50,
+    "total_traces": 2393,
+    "n_splits": 5,
+    "seed": 79,
+    "files": [
+      "monitored-traces.hdf",
+      "defended-traces-run2.hdf",
+      "defended-traces-run3.hdf",
+      "defended-traces-run4.hdf",
+      "defended-traces-run5.hdf"
+    ]
+  },
+  "defense": {
+    "name": "WTF-PAD",
+    "type": "live_transport_layer",
+    "max_overhead_pct": 10,
+    "histogram_ms": [
+      10,
+      25,
+      50,
+      100
+    ]
+  },
+  "results": {
+    "accuracy": 0.9536237454250049,
+    "accuracy_std": 0.013341445519904975,
+    "precision": 0.9585768306231385,
+    "recall": 0.9524822695035462,
+    "f1": 0.9483376463724464,
+    "fold_accuracies": [
+      0.9519832985386222,
+      0.9311064718162839,
+      0.9561586638830898,
+      0.9728033472803347,
+      0.9560669456066946
+    ]
+  },
+  "comparison": {
+    "undefended_accuracy": 0.9792,
+    "reduction_pct": 2.611954102838544
+  }
+}

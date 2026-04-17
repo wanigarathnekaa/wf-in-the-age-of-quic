@@ -1,0 +1,251 @@
+{
+  "timestamp": "2026-03-11T03:29:30.065931",
+  "description": "Reliable DFNet evaluation using ALL available traces (no subsampling)",
+  "methodology": {
+    "model": "DFNet (Sirinam et al., 2018)",
+    "input": "5000-length packet size sequences",
+    "evaluation": "5-fold stratified cross-validation",
+    "preprocessing": "Control packet removal (|size| >= 175 bytes)",
+    "subsampling": "NONE \u2014 all available traces used"
+  },
+  "datasets": {
+    "undefended": {
+      "n_runs": 10,
+      "n_traces": 4745,
+      "n_classes": 47,
+      "traces_per_class_avg": 100,
+      "traces_per_class_range": [
+        36,
+        195
+      ]
+    },
+    "defended_10pct": {
+      "n_runs": 10,
+      "n_traces": 4786,
+      "n_classes": 47,
+      "traces_per_class_avg": 101,
+      "traces_per_class_range": [
+        83,
+        200
+      ]
+    },
+    "defended_75pct_burst": {
+      "n_runs": 4,
+      "n_traces": 1912,
+      "n_classes": 47,
+      "traces_per_class_avg": 40,
+      "traces_per_class_range": [
+        30,
+        79
+      ]
+    }
+  },
+  "results": {
+    "No Defense (Undefended)": {
+      "accuracy": 0.9844046364594309,
+      "accuracy_std": 0.004490469073269224,
+      "precision": 0.9850304913883958,
+      "recall": 0.9817846785539954,
+      "f1": 0.982425347034938,
+      "fold_accuracies": [
+        0.9873551106427819,
+        0.9810326659641728,
+        0.9852476290832455,
+        0.9778714436248683,
+        0.9905163329820864
+      ],
+      "fold_f1s": [
+        0.9864842694599757,
+        0.9766431860657827,
+        0.983603439820783,
+        0.9762612055560487,
+        0.9891346342720997
+      ],
+      "dataset": "undefended",
+      "n_traces": 4745,
+      "n_classes": 47,
+      "traces_per_class_avg": 100,
+      "n_runs": 10,
+      "reduction_from_baseline_pct": 0.0
+    },
+    "WTF-PAD Defended (Live)": {
+      "accuracy": 0.9828657316815118,
+      "accuracy_std": 0.006361402925555181,
+      "precision": 0.9838842396547252,
+      "recall": 0.9828427922120696,
+      "f1": 0.9825679865029796,
+      "fold_accuracies": [
+        0.9874739039665971,
+        0.9728317659352143,
+        0.9895506792058516,
+        0.9780564263322884,
+        0.9864158829676071
+      ],
+      "fold_f1s": [
+        0.9875699267829554,
+        0.9717316563966533,
+        0.9891189020188761,
+        0.9779981731051021,
+        0.9864212742113112
+      ],
+      "dataset": "defended",
+      "n_traces": 4786,
+      "n_classes": 47,
+      "traces_per_class_avg": 101,
+      "n_runs": 10,
+      "reduction_from_baseline_pct": 0.15632847722598991,
+      "p_value_vs_baseline": 0.7029756914903864,
+      "defense": {
+        "name": "WTF-PAD",
+        "type": "live_transport_layer",
+        "max_overhead_pct": 10,
+        "histogram_ms": [
+          10,
+          25,
+          50,
+          100
+        ]
+      }
+    },
+    "WTF-PAD 75%+Burst (Live)": {
+      "accuracy": 0.8571446147116317,
+      "accuracy_std": 0.1754315159089487,
+      "precision": 0.8444494402112795,
+      "recall": 0.8532624113475176,
+      "f1": 0.8377855949254466,
+      "fold_accuracies": [
+        0.9216710182767625,
+        0.9321148825065274,
+        0.5078534031413613,
+        0.9685863874345549,
+        0.9554973821989529
+      ],
+      "fold_f1s": [
+        0.91221025664595,
+        0.9224330581209869,
+        0.43094641107411913,
+        0.969476535840741,
+        0.9538617129454361
+      ],
+      "dataset": "wtfpad75",
+      "n_traces": 1912,
+      "n_classes": 47,
+      "traces_per_class_avg": 40,
+      "n_runs": 4,
+      "reduction_from_baseline_pct": 12.927612999214452,
+      "p_value_vs_baseline": 0.1850102827160433,
+      "defense": {
+        "name": "WTF-PAD 75% + Burst",
+        "type": "live_transport_layer",
+        "max_overhead_pct": 75,
+        "histogram_ms": [
+          5,
+          10,
+          25,
+          50
+        ],
+        "initial_burst": 50,
+        "idle_burst": 10
+      }
+    },
+    "Constant Padding (10%)": {
+      "accuracy": 0.9844046364594309,
+      "accuracy_std": 0.004960422464042067,
+      "precision": 0.9853972655007273,
+      "recall": 0.9822296124927703,
+      "f1": 0.9829006411128333,
+      "fold_accuracies": [
+        0.9884088514225501,
+        0.9873551106427819,
+        0.9778714436248683,
+        0.9789251844046365,
+        0.9894625922023182
+      ],
+      "fold_f1s": [
+        0.9877393947627694,
+        0.9833141905928354,
+        0.9759269944083131,
+        0.9787882377911082,
+        0.9887343880091405
+      ],
+      "dataset": "undefended + post-processing",
+      "n_traces": 4745,
+      "n_classes": 47,
+      "actual_overhead_pct": 10.767871856689453,
+      "dummy_packets": 0,
+      "reduction_from_baseline_pct": 0.0,
+      "p_value_vs_baseline": 1.0,
+      "defense": {
+        "name": "Constant Padding",
+        "type": "post_processing",
+        "overhead_pct": 10
+      }
+    },
+    "Adaptive Padding (10%)": {
+      "accuracy": 0.9856691253951528,
+      "accuracy_std": 0.0025464796572380716,
+      "precision": 0.9862369070034973,
+      "recall": 0.9835835291994306,
+      "f1": 0.9841070013514249,
+      "fold_accuracies": [
+        0.9852476290832455,
+        0.9894625922023182,
+        0.9841938883034773,
+        0.982086406743941,
+        0.9873551106427819
+      ],
+      "fold_f1s": [
+        0.9846080365703589,
+        0.9851583880753849,
+        0.9842786401325463,
+        0.9810589240926286,
+        0.985431017886206
+      ],
+      "dataset": "undefended + post-processing",
+      "n_traces": 4745,
+      "n_classes": 47,
+      "actual_overhead_pct": 12.848994255065918,
+      "dummy_packets": 6256,
+      "reduction_from_baseline_pct": -0.1284521515735531,
+      "p_value_vs_baseline": 0.6373573308834085,
+      "defense": {
+        "name": "Adaptive Padding",
+        "type": "post_processing",
+        "overhead_pct": 10
+      }
+    },
+    "Burst Padding (10%)": {
+      "accuracy": 0.9818756585879873,
+      "accuracy_std": 0.00293538214482275,
+      "precision": 0.9827028253165976,
+      "recall": 0.9790810495961673,
+      "f1": 0.9798300429598086,
+      "fold_accuracies": [
+        0.9778714436248683,
+        0.9852476290832455,
+        0.9852476290832455,
+        0.9810326659641728,
+        0.9799789251844047
+      ],
+      "fold_f1s": [
+        0.9763531836142656,
+        0.9811599587353561,
+        0.983887280204067,
+        0.98032262496076,
+        0.977427167284595
+      ],
+      "dataset": "undefended + post-processing",
+      "n_traces": 4745,
+      "n_classes": 47,
+      "actual_overhead_pct": 9.83234691619873,
+      "dummy_packets": 56314,
+      "reduction_from_baseline_pct": 0.25690430314707235,
+      "p_value_vs_baseline": 0.3733749174022667,
+      "defense": {
+        "name": "Burst Padding",
+        "type": "post_processing",
+        "overhead_pct": 10
+      }
+    }
+  }
+}

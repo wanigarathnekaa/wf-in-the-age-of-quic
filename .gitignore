@@ -4,7 +4,15 @@ lab/dist
 lab/build
 experiments/fetch-websites/lab.tar.gz
 workflows/fetch-websites/docker/client/requirements.txt
-results/
+
+# Results trees — exclude everything except small JSON summaries
+workflows/*/results/**/*
+!workflows/*/results/
+!workflows/*/results/**/
+!workflows/*/results/**/*-results.json
+!workflows/*/results/**/*-summary.json
+# Also keep the generated Snakemake summary report
+!workflows/*/results/reports/*.md
 
 # Python wheel files
 *.whl

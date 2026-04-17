@@ -1,4 +1,4 @@
-"""Phase 1 Evaluation: eth0 Undefended vs wg0 V8 Improved 120% (PyTorch DFNet).
+"""Phase 1 Evaluation: Undefended vs Simulated Bounded 120% WTF-PAD (PyTorch DFNet).
 
 Same-condition and cross-condition evaluation.
 
@@ -35,21 +35,11 @@ MIN_TRACES_PER_URL = 10
 EPOCHS = 30
 BATCH_SIZE = 32
 PATIENCE = 5
-RESULTS_DIR = 'results/phase1-local'
-FIGURES_DIR = 'results/phase1-local/figures'
+RESULTS_DIR = 'results/phase1-simulated120'
+FIGURES_DIR = 'results/phase1/figures'
 
 np.random.seed(SEED)
 torch.manual_seed(SEED)
-
-_force = os.environ.get('PHASE1_DEVICE', '').lower()
-if _force in ('cpu', 'mps', 'cuda'):
-    DEVICE = torch.device(_force)
-elif torch.cuda.is_available():
-    DEVICE = torch.device('cuda')
-else:
-    DEVICE = torch.device('cpu')  # MPS disabled: BatchNorm/Conv1d collapse on this DFNet
-print(f'[device] using {DEVICE}', flush=True)
-EVAL_BATCH = 128
 
 
 class DFNet(nn.Module):
@@ -116,15 +106,11 @@ def train_model(X_train, y_train, X_val, y_val, n_classes, fold):
     model = DFNet(n_classes)
     with torch.no_grad():
         model(torch.zeros(2, 1, FIXED_LENGTH))
-    model = model.to(DEVICE)
 
     optimizer = optim.Adam(model.parameters())
     criterion = nn.CrossEntropyLoss()
     train_ds = TensorDataset(torch.FloatTensor(X_train), torch.LongTensor(y_train))
     train_dl = DataLoader(train_ds, batch_size=BATCH_SIZE, shuffle=True, drop_last=True)
-
-    X_val_t = torch.FloatTensor(X_val)
-    y_val_t = torch.LongTensor(y_val)
 
     best_val_loss = float('inf')
     best_state = None
@@ -133,8 +119,6 @@ def train_model(X_train, y_train, X_val, y_val, n_classes, fold):
     for epoch in range(EPOCHS):
         model.train()
         for xb, yb in train_dl:
-            xb = xb.to(DEVICE, non_blocking=True)
-            yb = yb.to(DEVICE, non_blocking=True)
             optimizer.zero_grad()
             loss = criterion(model(xb), yb)
             loss.backward()
@@ -142,15 +126,10 @@ def train_model(X_train, y_train, X_val, y_val, n_classes, fold):
 
         model.eval()
         with torch.no_grad():
-            losses = []
-            for s in range(0, len(X_val_t), EVAL_BATCH):
-                xb = X_val_t[s:s+EVAL_BATCH].to(DEVICE)
-                yb = y_val_t[s:s+EVAL_BATCH].to(DEVICE)
-                losses.append(criterion(model(xb), yb).item() * len(xb))
-            val_loss = sum(losses) / len(X_val_t)
+            val_loss = criterion(model(torch.FloatTensor(X_val)), torch.LongTensor(y_val)).item()
         if val_loss < best_val_loss:
             best_val_loss = val_loss
-            best_state = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+            best_state = {k: v.clone() for k, v in model.state_dict().items()}
             patience_ctr = 0
         else:
             patience_ctr += 1
@@ -159,19 +138,13 @@ def train_model(X_train, y_train, X_val, y_val, n_classes, fold):
 
     if best_state:
         model.load_state_dict(best_state)
-        model = model.to(DEVICE)
     return model
 
 
 def evaluate_model(model, X_test, y_test):
     model.eval()
-    X_test_t = torch.FloatTensor(X_test)
-    preds = []
     with torch.no_grad():
-        for s in range(0, len(X_test_t), EVAL_BATCH):
-            xb = X_test_t[s:s+EVAL_BATCH].to(DEVICE)
-            preds.append(model(xb).argmax(dim=1).cpu().numpy())
-    y_pred = np.concatenate(preds)
+        y_pred = model(torch.FloatTensor(X_test)).argmax(dim=1).numpy()
     acc = accuracy_score(y_test, y_pred)
     prec, rec, f1, _ = precision_recall_fscore_support(y_test, y_pred, average='macro', zero_division=0)
     return acc, prec, rec, f1
@@ -326,7 +299,7 @@ if __name__ == '__main__':
     u_sizes, u_urls, u_runs = load_condition(traces_dir, 'undefended-run', 'undefended')
 
     print('\nLoading V8 Improved 120% (wg0):')
-    i_sizes, i_urls, i_runs = load_condition(traces_dir, 'v8-improved120-run', 'v8-improved120')
+    i_sizes, i_urls, i_runs = load_condition(traces_dir, 'v8-simulated120-run', 'v8-simulated120')
 
     # Common URLs
     u_counts, i_counts = Counter(u_urls), Counter(i_urls)

@@ -1,0 +1,88 @@
+{
+  "timestamp": "2026-03-03T08:54:08.233939",
+  "config": {
+    "n_classes": 48,
+    "total_traces": 4770,
+    "traces_per_class": 99,
+    "n_splits": 5,
+    "seed": 79,
+    "min_packet_size": 175,
+    "overheads": [
+      10.0
+    ]
+  },
+  "results": {
+    "No Defense": {
+      "overhead_pct": 0,
+      "accuracy": 0.9855345911949686,
+      "accuracy_std": 0.005194763812731201,
+      "precision": 0.9865328297274807,
+      "recall": 0.981702152014652,
+      "f1": 0.9829792117745033,
+      "fold_accuracies": [
+        0.9863731656184487,
+        0.9905660377358491,
+        0.9758909853249476,
+        0.9853249475890985,
+        0.989517819706499
+      ]
+    },
+    "Constant @ 10.0%": {
+      "strategy": "Constant",
+      "overhead_pct": 10.0,
+      "actual_overhead_pct": 10.770819664001465,
+      "dummy_packets_added": 0,
+      "accuracy": 0.9859538784067086,
+      "accuracy_std": 0.004377487005832508,
+      "precision": 0.9867058985863334,
+      "recall": 0.9823754498425551,
+      "f1": 0.9835104546092943,
+      "fold_accuracies": [
+        0.9884696016771488,
+        0.9874213836477987,
+        0.9790356394129979,
+        0.9832285115303984,
+        0.9916142557651991
+      ],
+      "reduction_from_baseline_pct": -0.04254413954477394
+    },
+    "Adaptive @ 10.0%": {
+      "strategy": "Adaptive",
+      "overhead_pct": 10.0,
+      "actual_overhead_pct": 12.848946571350098,
+      "dummy_packets_added": 6256,
+      "accuracy": 0.9846960167714884,
+      "accuracy_std": 0.004621678759968225,
+      "precision": 0.985860226729792,
+      "recall": 0.9811104885611464,
+      "f1": 0.9821576667081693,
+      "fold_accuracies": [
+        0.9884696016771488,
+        0.9832285115303984,
+        0.980083857442348,
+        0.980083857442348,
+        0.9916142557651991
+      ],
+      "reduction_from_baseline_pct": 0.08508827908955915
+    },
+    "Burst @ 10.0%": {
+      "strategy": "Burst",
+      "overhead_pct": 10.0,
+      "actual_overhead_pct": 9.832107543945312,
+      "dummy_packets_added": 56509,
+      "accuracy": 0.9828092243186584,
+      "accuracy_std": 0.004715816301552194,
+      "precision": 0.9843665788270337,
+      "recall": 0.9779022074416812,
+      "f1": 0.9797179385793889,
+      "fold_accuracies": [
+        0.9853249475890985,
+        0.9779874213836478,
+        0.9769392033542977,
+        0.9842767295597484,
+        0.989517819706499
+      ],
+      "reduction_from_baseline_pct": 0.27653690704104755
+    }
+  }
+}
